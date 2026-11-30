@@ -477,7 +477,21 @@ def new_id():
 def full(manual=False):
     lk = C.Lock("heavy")
     if not lk.acquire():
-        return {"status": "busy"}
+        if manual:
+            return {"status": "busy"}
+        deadline = time.monotonic() + 600
+        acquired = False
+        while time.monotonic() < deadline:
+            time.sleep(min(10, deadline - time.monotonic()))
+            if lk.acquire():
+                acquired = True
+                C.event("backup_lock_wait", "info",
+                        "Scheduled full backup acquired the heavy lock after waiting.")
+                break
+        if not acquired:
+            message = "Scheduled full backup timed out after 10 minutes waiting for the heavy lock."
+            C.event("backup_lock_timeout", "warning", message, notify=True)
+            return {"status": "busy", "error": message}
     bid = new_id()
     try:
         pre = preflight()
@@ -772,22 +786,46 @@ def verify_chain(limit=40):
     }
 
 
-def verify_chain_job():
-    """Standalone scheduled verifier, serialized against full and oplog backups."""
-    heavy = C.Lock("heavy")
-    if not heavy.acquire():
-        return {"status": "busy", "lock": "heavy"}
+def verify_chain_job(max_wait=180, poll_seconds=5):
+    """Verify pending oplog segments, retrying backup-lock contention safely."""
+    started = time.monotonic()
+    last_busy = "heavy"
 
-    oplog_lock = C.Lock("oplog")
-    try:
-        if not oplog_lock.acquire():
-            return {"status": "busy", "lock": "oplog"}
-        try:
-            return verify_chain()
-        finally:
-            oplog_lock.release()
-    finally:
-        heavy.release()
+    while True:
+        heavy = C.Lock("heavy")
+
+        if not heavy.acquire():
+            if heavy.f:
+                heavy.f.close()
+                heavy.f = None
+            last_busy = "heavy"
+        else:
+            oplog_lock = C.Lock("oplog")
+            if oplog_lock.acquire():
+                try:
+                    return verify_chain()
+                finally:
+                    oplog_lock.release()
+                    heavy.release()
+
+            # Failed non-blocking acquisition leaves its file descriptor open.
+            if oplog_lock.f:
+                oplog_lock.f.close()
+                oplog_lock.f = None
+
+            # Never hold the heavy lock while waiting for the oplog lock.
+            heavy.release()
+            last_busy = "oplog"
+
+        elapsed = time.monotonic() - started
+        if elapsed >= max_wait:
+            return {
+                "status": "busy",
+                "lock": last_busy,
+                "waitedSeconds": round(elapsed)
+            }
+
+        time.sleep(min(poll_seconds, max_wait - elapsed))
 
 
 def recovery(st=None):

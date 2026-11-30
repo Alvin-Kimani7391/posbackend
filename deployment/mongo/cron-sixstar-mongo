@@ -19,4 +19,4 @@ LOG=/var/log/sixstar-mongo
 30 3 * * 6  root  sixstar-mongoctl pitr-test >> $LOG/restore-test.log 2>&1
 
 # verify pending oplog segments and chain continuity (every 15 minutes)
-*/15 * * * * root sixstar-mongoctl verify-chain >> $LOG/verify-chain.log 2>&1
+2,17,32,47 * * * * root sixstar-mongoctl verify-chain >> $LOG/verify-chain.log 2>&1

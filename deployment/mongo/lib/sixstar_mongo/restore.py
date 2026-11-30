@@ -19,7 +19,7 @@ var out = {counts: {}, total: 0, invalid: []}; var n = 0;
 db.adminCommand({listDatabases:1}).databases.forEach(function(d){
   if (['admin','local','config'].indexOf(d.name) >= 0) return; var x = db.getSiblingDB(d.name);
   x.getCollectionNames().forEach(function(c){
-    if (c.indexOf('system.') === 0) return; var k = x.getCollection(c).estimatedDocumentCount(); out.counts[d.name+'.'+c] = k; out.total += k;
+    if (c.indexOf('system.') === 0) return; var k = x.getCollection(c).countDocuments({}); out.counts[d.name+'.'+c] = k; out.total += k;
     if (k > 0) { try { var v = x.getCollection(c).validate({full:false}); if (!v.valid) out.invalid.push(d.name+'.'+c); } catch (e) { out.invalid.push(d.name+'.'+c+' ('+String(e).slice(0,60)+')'); } }
   }); });
 return out;
@@ -287,6 +287,12 @@ def _scratch_run(kind):
             )
         shutil.rmtree(scratch, ignore_errors=True)
         proc = start_mongod(os.path.join(scratch, "db"), SCRATCH_PORT, 0.25, os.path.join(C.VAR, "scratch-mongod.log"))
+        # Prevent wall-clock TTL expiry from invalidating backup integrity tests.
+        C.mongosh(
+            "return db.adminCommand({setParameter: 1, ttlMonitorEnabled: false})",
+            uri=uri(SCRATCH_PORT),
+            timeout=30
+        )
         info = restore_into(SCRATCH_PORT, full, segs)
         res = C.mongosh(COUNTS_JS, uri=uri(SCRATCH_PORT), timeout=300)
         problems = _compare(full.get("counts"), res["counts"]) if kind == "restore" else []
