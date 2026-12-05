@@ -34,6 +34,14 @@ id "$APPUSER" >/dev/null 2>&1 || die "app user '$APPUSER' does not exist"
 APPGROUP=$(id -gn "$APPUSER")
 export DEBIAN_FRONTEND=noninteractive
 
+# Six Star: prevent needrestart from automatically restarting MongoDB.
+install -d -m 755 /etc/needrestart/conf.d
+cat > /etc/needrestart/conf.d/99-sixstar-mongodb.conf <<'NEEDRESTART'
+# Defer automatic needrestart-triggered MongoDB restarts.
+$nrconf{override_rc}->{qr(^mongod\.service$)} = 0;
+NEEDRESTART
+
+
 say "1/9 Packages (MongoDB $SERIES server, mongosh, database tools, age, zstd, rclone)"
 apt-get update -qq
 apt-get install -y -qq gnupg curl ca-certificates age zstd rclone python3 openssl >/dev/null

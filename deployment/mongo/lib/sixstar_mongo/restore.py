@@ -263,20 +263,34 @@ def _scratch_run(kind):
         prof, mode = RES.effective_backup_profile()
         if mode == "protective":
             return {"status": "deferred", "reason": "protective mode (server under pressure)"}
-        st = B.S()
-        full = pick_full(st)
+        # Snapshot PITR metadata while the archiver is excluded.
+        # Lock order matches verify_chain_job: heavy -> oplog.
+        oplog_lk = None
+        if kind == "pitr":
+            oplog_lk = C.Lock("oplog")
+            if not oplog_lk.acquire():
+                return {"status": "busy", "lock": "oplog"}
+
+        try:
+            st = B.S()
+            full = pick_full(st)
+            segs = None
+            why = None
+            if kind == "pitr" and full:
+                segs, why = segments_for(st, full)
+        finally:
+            if oplog_lk:
+                oplog_lk.release()
+
         if not full:
             _record(kind, "failed", "no verified full backup exists to test")
             return {"status": "failed", "error": "no verified backup"}
-        segs = None
-        if kind == "pitr":
-            segs, why = segments_for(st, full)
-            if segs is None:
-                _record(kind, "failed", why)
-                return {"status": "failed", "error": why}
-            if not segs:
-                _record(kind, "skipped", "no oplog segments newer than the latest full backup yet")
-                return {"status": "skipped"}
+        if kind == "pitr" and segs is None:
+            _record(kind, "failed", why)
+            return {"status": "failed", "error": why}
+        if kind == "pitr" and not segs:
+            _record(kind, "skipped", "no oplog segments newer than the latest full backup yet")
+            return {"status": "skipped"}
         if not _free_for(full.get("rawBytes", 0)):
             _record(kind, "skipped", "not enough free disk to restore a copy safely (needs ~1.3x the raw database size)")
             return {"status": "skipped"}
