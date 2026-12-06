@@ -65,6 +65,7 @@ router.use('/accommodation', require('../accommodation.routes'));
 router.use('/shop', require('../shop.routes'));
 router.use('/liquor', require('../liquor.routes'));
 router.use('/hardware', require('../hardware.routes'));          // hardware & building materials: units, quotations, deliveries, transport, BOQ, supplier quotes              // wines & spirits: licence, hours, age check, empties, tots, reports                    // general shop: import, held sales, promotions, bulk prices, barcodes, reports
+router.use('/water', require('../water.routes'));                   // water bottling & refilling: setup, dashboard, tanks, receiving (purification / production / sales come in later phases)
 router.use('/cashier', require('../cashier.routes'));
 router.use('/manager', require('../manager.routes'));               // owner / manager command centre
 router.use('/public/qr', require('../guest.public.routes'));

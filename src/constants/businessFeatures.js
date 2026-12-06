@@ -8,7 +8,7 @@
 
 const BUSINESS_TYPES = [
   'supermarket', 'electronics', 'clothing', 'hardware', 'cosmetics',
-  'restaurant', 'general_shop', 'wholesale', 'garage', 'pharmacy', 'wines_spirits', 'other',
+  'restaurant', 'general_shop', 'wholesale', 'garage', 'pharmacy', 'wines_spirits', 'water_bottling', 'other',
 ];
 
 const FEATURE_KEYS = [
@@ -51,12 +51,15 @@ const FEATURE_KEYS = [
   'restrictedProductControl',
   'recallManagement',
   'quarantineManagement',
+  // water bottling & refilling
+  'waterManagement',   // master switch: tanks, water receiving, dashboard (purification, production and water sales are added by later phases)
 ];
 
 // Features that must never be switched on/off freely by the owner for a given type.
 // (e.g. a pharmacy cannot turn off batch tracking or quarantine.)
 const LOCKED_ON = {
   pharmacy: ['expiryTracking', 'batchTracking', 'quarantineManagement', 'recallManagement'],
+  water_bottling: ['waterManagement'], // the module IS the business type
   wines_spirits: ['liquorCompliance', 'ageVerification'], // the legal checks cannot be switched off by a cashier-level mistake; only changed with the business type
 };
 
@@ -88,6 +91,7 @@ const BUSINESS_FEATURE_DEFAULTS = {
     liquorCompliance: true, ageVerification: true, emptiesTracking: true, totSales: true,
     unitConversions: true, batchTracking: true, loyaltyProgram: true, heldSales: true, promotions: true, wholesalePricing: true,
   },
+  water_bottling: { waterManagement: true, customerCredit: true },
   other: {},
 };
 

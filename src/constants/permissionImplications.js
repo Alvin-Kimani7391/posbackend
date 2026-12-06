@@ -38,6 +38,16 @@ const RAW = {
   'employees.create': ['employees.view'], 'employees.update': ['employees.view'], 'employees.delete': ['employees.view'],
   'branches.create': ['branches.view'], 'branches.update': ['branches.view'], 'branches.delete': ['branches.view'],
   'serials.manage': ['serials.view'],
+  'water.settings': ['water.view'], 'water.tanks.manage': ['water.view'], 'water.tanks.adjust': ['water.view'], 'water.readings': ['water.view'],
+  'water.receiving': ['water.view', 'suppliers.view'], 'water.receiving.reverse': ['water.view', 'water.receiving'],
+  'water.purification': ['water.view'], 'water.purification.reverse': ['water.view', 'water.purification'], 'water.quality.approve': ['water.view', 'water.purification'], 'water.reports': ['water.view'],
+  'water.materials.manage': ['water.view'], 'water.materials.adjust': ['water.view'], 'water.purchases': ['water.view', 'suppliers.view'], 'water.purchases.approve': ['water.view', 'water.purchases'],
+  'water.purchases.receive': ['water.view'], 'water.purchases.reverse': ['water.view', 'water.purchases.receive'], 'water.purchases.pay': ['water.view'],
+  'water.products.manage': ['water.view'], 'water.recipes.manage': ['water.view', 'water.materials.manage'], 'water.recipes.activate': ['water.view', 'water.recipes.manage', 'water.costs.view'], 'water.costs.view': ['water.view'],
+  'water.production': ['water.view'], 'water.production.approve': ['water.view', 'water.production'], 'water.production.qc': ['water.view'], 'water.production.reverse': ['water.view', 'water.production'],
+  'water.sales': ['water.view'], 'water.sales.discount': ['water.view', 'water.sales'], 'water.sales.void': ['water.view', 'water.sales'], 'water.customers.manage': ['water.view'], 'water.refill.manage': ['water.view'],
+  'water.expenses': ['water.view'], 'water.expenses.approve': ['water.view', 'water.expenses'], 'water.finance.view': ['water.view', 'water.costs.view'], 'water.closing': ['water.view'], 'water.closing.approve': ['water.view', 'water.closing'], 'water.admin.integrity': ['water.view'],
+  'water.finished.receive': ['water.view'], 'water.finished.transfer': ['water.view'], 'water.finished.adjust': ['water.view'], 'water.finished.count': ['water.view'], 'water.finished.reverse': ['water.view', 'water.finished.receive'],
 };
 
 const KNOWN = new Set(PERMISSIONS);
