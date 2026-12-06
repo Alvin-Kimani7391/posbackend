@@ -60,9 +60,9 @@ function docDto(d, show) {
   };
 }
 const moveDto = (m, show) => ({
-  id: m._id, type: m.type, direction: m.direction, units: m.quantityUnits, balanceBefore: m.balanceBefore, balanceAfter: m.balanceAfter, location: m.location,
-  productId: m.productId, batchId: m.batchId, batchNo: m.batchNo, value: money(m.valueCents, show), source: { type: m.sourceType, id: m.sourceId, ref: m.sourceRef },
-  reason: m.reason || '', occurredAt: m.occurredAt, createdBy: m.createdBy,
+  id: m._id, productName: m.productId && m.productId.name, byName: m.createdBy && m.createdBy.name, type: m.type, direction: m.direction, units: m.quantityUnits, balanceBefore: m.balanceBefore, balanceAfter: m.balanceAfter, location: m.location,
+  productId: (m.productId && m.productId._id) || m.productId, batchId: m.batchId, batchNo: m.batchNo, value: money(m.valueCents, show), source: { type: m.sourceType, id: m.sourceId, ref: m.sourceRef },
+  reason: m.reason || '', occurredAt: m.occurredAt, createdBy: (m.createdBy && m.createdBy._id) || m.createdBy,
 });
 
 // ---------- production -> stock ----------
@@ -250,7 +250,7 @@ async function listMovements(businessId, user, q) {
   if (q.type) f.type = q.type;
   if (q.from || q.to) { f.occurredAt = {}; if (q.from) f.occurredAt.$gte = q.from; if (q.to) f.occurredAt.$lt = q.to; }
   const { page, limit, skip } = paged(q); const show = canCost(user);
-  const [items, total] = await Promise.all([FinishedMovement.find(f).sort({ occurredAt: -1, _id: -1 }).skip(skip).limit(limit).lean(), FinishedMovement.countDocuments(f)]);
+  const [items, total] = await Promise.all([FinishedMovement.find(f).sort({ occurredAt: -1, _id: -1 }).skip(skip).limit(limit).populate('productId', 'name').populate('createdBy', 'name').lean(), FinishedMovement.countDocuments(f)]);
   return pageOut(items.map((m) => moveDto(m, show)), total, page, limit);
 }
 

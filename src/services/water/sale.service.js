@@ -51,6 +51,9 @@ async function loadCustomer(businessId, user, id, branchId, session) {
   return c;
 }
 
+/** Offline sales keep the real time of the sale: accepted only if not in the future and not older than 45 days. */
+function saleTime(t) { const now = Date.now(); const x = t ? new Date(t).getTime() : NaN; return Number.isFinite(x) && x <= now + 300000 && x >= now - 45 * 864e5 ? new Date(Math.min(x, now)) : new Date(now); }
+
 async function createSale(businessId, user, input) {
   assertBranchAccess(user, input.branchId);
   const mayDiscount = userHasPermission(user, 'water.sales.discount');
@@ -87,7 +90,10 @@ async function createSale(businessId, user, input) {
           if (!c) throw ApiError.badRequest(`${p.name} has no carton size configured`, 'NO_CARTON_SIZE'); size = c.quantity;
         }
         const units = toUnits({ units: raw.units || 0, cartons: raw.cartons || 0 }, size); if (!units || units < 1) throw ApiError.badRequest('Enter at least one unit or carton', 'INVALID_QUANTITY');
-        let unit = wholesale && p.wholesalePriceCents > 0 ? p.wholesalePriceCents : p.sellingPriceCents;
+        // A carton / wholesale pack is priced at the wholesale unit price (carton price = wholesale price x bottles in carton), exactly as the Sales screen shows it.
+        // Before: a carton sold to a normal customer used the retail price, so the server total (720) differed from the screen (330) -> PAYMENT_MISMATCH.
+        const packOnly = (raw.cartons || 0) > 0 && !(raw.units || 0) && p.wholesalePriceCents > 0;
+        let unit = (wholesale || packOnly) && p.wholesalePriceCents > 0 ? p.wholesalePriceCents : p.sellingPriceCents;
         if (raw.unitPriceCents != null && raw.unitPriceCents !== unit) { if (!mayDiscount) throw ApiError.forbidden('You are not allowed to change a price', 'PRICE_OVERRIDE_NOT_ALLOWED'); unit = raw.unitPriceCents; }
         const gross = unit * units; if (discount > gross) throw ApiError.badRequest('Discount is more than the line total', 'INVALID_DISCOUNT');
         lines.push({ kind: 'BOTTLED', productId: p._id, name: p.name, quantity: units, cartons: raw.cartons || 0, looseUnits: raw.units || 0, unitPriceCents: unit, discountCents: discount, lineTotalCents: gross - discount });
@@ -99,7 +105,7 @@ async function createSale(businessId, user, input) {
       if (!customer) throw ApiError.badRequest('A credit sale needs a customer', 'CREDIT_NEEDS_CUSTOMER');
       if (customer.balanceCents + pay.creditCents > customer.creditLimitCents) throw ApiError.conflict(`Credit limit exceeded: ${customer.name} may owe KSh ${fromCents(customer.creditLimitCents)} and already owes KSh ${fromCents(customer.balanceCents)}.`, 'CREDIT_LIMIT_EXCEEDED');
     }
-    const sale = new WaterSale({ businessId, branchId: input.branchId, saleNo: await nextNo(businessId, 'WS', 'sale', session), customerId: customer && customer._id, customerName: customer && customer.name, note: input.note, createdBy: user._id, soldAt: new Date() });
+    const sale = new WaterSale({ businessId, branchId: input.branchId, saleNo: await nextNo(businessId, 'WS', 'sale', session), customerId: customer && customer._id, customerName: customer && customer.name, note: input.note, createdBy: user._id, soldAt: saleTime(input.soldAt) });
 
     // ---- M-Pesa: the reference must be a PayHero transaction that is already SUCCESS, unused and for exactly this amount. consumeForSale marks it used
     // (sets MpesaTransaction.saleId, which every other module also checks, so one payment can never pay two things). It runs inside this transaction:
@@ -219,9 +225,14 @@ async function listSales(businessId, user, q) {
   if (q.status) f.status = q.status; if (q.customerId) f.customerId = oid(q.customerId); if (q.createdBy) f.createdBy = oid(q.createdBy);
   if (q.kind === 'REFILL') f.refillRevenueCents = { $gt: 0 }; if (q.kind === 'BOTTLED') f.bottledRevenueCents = { $gt: 0 };
   if (q.from || q.to) { f.soldAt = {}; if (q.from) f.soldAt.$gte = q.from; if (q.to) f.soldAt.$lt = q.to; }
+  if (q.paymentStatus === 'PAID') f.creditCents = 0; else if (q.paymentStatus === 'CREDIT') f.creditCents = { $gt: 0 };
+  if (q.method) f['payments.method'] = q.method;
+  if (q.search) { const r = new RegExp(String(q.search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'); f.$or = [{ saleNo: r }, { customerName: r }, { 'lines.name': r }, { note: r }]; }
   const { page, limit, skip } = paged(q); const show = showCost(user);
-  const [items, total] = await Promise.all([WaterSale.find(f).sort({ soldAt: -1, _id: -1 }).skip(skip).limit(limit), WaterSale.countDocuments(f)]);
-  return pageOut(items.map((s) => saleDto(s, show)), total, page, limit);
+  const [items, total, agg] = await Promise.all([WaterSale.find(f).sort({ soldAt: -1, _id: -1 }).skip(skip).limit(limit), WaterSale.countDocuments(f),
+    WaterSale.aggregate([{ $match: { ...f, status: 'COMPLETED' } }, { $group: { _id: null, n: { $sum: 1 }, total: { $sum: '$totalCents' }, paid: { $sum: '$paidCents' }, credit: { $sum: '$creditCents' }, refill: { $sum: '$refillRevenueCents' }, bottled: { $sum: '$bottledRevenueCents' } } }])]);
+  const a = agg[0] || {};
+  return { ...pageOut(items.map((s) => saleDto(s, show)), total, page, limit), summary: { count: a.n || 0, total: fromCents(a.total || 0), paid: fromCents(a.paid || 0), onCredit: fromCents(a.credit || 0), refill: fromCents(a.refill || 0), bottled: fromCents(a.bottled || 0) } };
 }
 async function getSale(businessId, user, id) {
   const s = await WaterSale.findOne({ _id: id, businessId }); if (!s) throw ApiError.notFound('Sale not found', 'SALE_NOT_FOUND');

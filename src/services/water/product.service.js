@@ -80,7 +80,7 @@ async function getProduct(businessId, user, id) {
 }
 async function listProducts(businessId, user, q) {
   const filter = { businessId, ...branchScope(user, q.branchId) };
-  if (q.status) filter.status = q.status;
+  filter.status = q.status || { $ne: 'archived' };
   if (q.packagingType) filter.packagingType = q.packagingType;
   if (q.search) { const r = rx(q.search); filter.$or = [{ name: r }, { sku: r }, { barcode: r }]; }
   const { page, limit, skip } = paged(q);
