@@ -462,7 +462,10 @@ def notify(status):
 
 def main():
     status = collect()
-    C.write_json(os.path.join(C.STATE, "status.json"), status)
+    status_path = os.path.join(C.STATE, "status.json")
+    C.write_json(status_path, status)
+    os.chown(status_path, -1, 1000)  # dashboard access via the sixstar group
+    os.chmod(status_path, 0o640)
     try:
         notify(status)
     except Exception as e:

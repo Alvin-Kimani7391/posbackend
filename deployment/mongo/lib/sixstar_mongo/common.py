@@ -126,13 +126,17 @@ class Lock:
         self.f = None
 
     def acquire(self):
-        self.f = open(self.path, "w")
+        self.f = open(self.path, "a+")
         try:
             fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.f.seek(0)
+            self.f.truncate()
             self.f.write(str(os.getpid()))
             self.f.flush()
             return True
         except OSError:
+            self.f.close()
+            self.f = None
             return False
 
     def release(self):

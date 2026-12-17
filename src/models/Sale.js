@@ -131,6 +131,7 @@ saleSchema.index({ businessId: 1, receiptNumber: 1 }, { unique: true });
 saleSchema.index({ businessId: 1, customerId: 1 });
 saleSchema.index({ businessId: 1, channel: 1, soldAt: -1 });
 saleSchema.index({ businessId: 1, cashierId: 1 });
+saleSchema.index({ businessId: 1, updatedAt: 1 });
 // OLD - buggy, causes false duplicate-key collisions:
 // saleSchema.index({ businessId: 1, branchId: 1, deviceId: 1, clientTransactionId: 1 }, { unique: true, sparse: true });
 
