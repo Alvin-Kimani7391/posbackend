@@ -211,6 +211,9 @@ const businessSchema = new Schema(
       // Text to the shop OWNER(S) when stock is running low / out. Opt-in; each text uses SMS credits.
       lowStockDigest: { enabled: { type: Boolean, default: false }, frequency: { type: String, enum: ['daily', 'weekly'], default: 'weekly' }, includeOutOfStock: { type: Boolean, default: true }, template: { type: String, maxlength: 320 } },
       expiryDigest: { enabled: { type: Boolean, default: false }, frequency: { type: String, enum: ['daily', 'weekly'], default: 'weekly' }, daysBefore: { type: Number, default: 30, min: 1, max: 180 }, template: { type: String, maxlength: 320 } },
+      // Texts to the OWNER(S) about suspicious stock (negative / too high) and abnormal prices. Opt-in; each text uses SMS credits.
+      suspiciousStock: { enabled: { type: Boolean, default: false }, frequency: { type: String, enum: ['daily', 'weekly'], default: 'daily' }, template: { type: String, maxlength: 320 } },
+      abnormalPrice: { enabled: { type: Boolean, default: false }, frequency: { type: String, enum: ['daily', 'weekly'], default: 'daily' }, template: { type: String, maxlength: 320 } },
     },
 
     // In-app alert switches the owner controls (Alerts page). Everything defaults ON so existing shops behave as before.
@@ -218,6 +221,11 @@ const businessSchema = new Schema(
       lowStockNotify: { type: Boolean, default: true },
       outOfStockNotify: { type: Boolean, default: true },
       weeklyReportEmail: { type: Boolean, default: true },   // the Saturday weekly performance email (owners + managers)
+      // Product watch (in-app, free): negative / far too high stock, and abnormal prices.
+      suspiciousStockNotify: { type: Boolean, default: true },
+      suspiciousStockMax: { type: Number, default: 10000, min: 1, max: 100000000 },   // on-hand above this is flagged
+      abnormalPriceNotify: { type: Boolean, default: true },
+      abnormalMarkupTimes: { type: Number, default: 10, min: 2, max: 1000 },           // selling price above cost x this is flagged
     },
 
     // Expiry watch: how many days ahead a batch turns "critical" (red) / "warning" (orange), and the daily in-app alert.

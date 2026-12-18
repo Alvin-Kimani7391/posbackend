@@ -298,6 +298,49 @@ async function notifyPriceOverride(businessId, branchId, sale, cashier, lines) {
   return Notification.insertMany(recipients.map((u) => ({ ...base, userId: u._id })));
 }
 
+/**
+ * A supplier payment was paid in CASH (money taken from the cash box / till drawer).
+ * Tells every active owner / admin / manager except the person who paid (they already know).
+ * payment: { _id, paymentNumber, amount (cents), reference, allocations: [{ purchaseNumber, amount }] }
+ */
+async function notifyCashPurchasePayment(businessId, branchId, payment, supplier, actor) {
+  const nctx = await notifCtx(businessId);
+  const who = actor?.name || 'A staff member';
+  const purchases = (payment.allocations || []).map((a) => a.purchaseNumber).filter(Boolean);
+  const forText = purchases.length ? ` for purchase ${purchases.slice(0, 5).join(', ')}${purchases.length > 5 ? ` (+${purchases.length - 5} more)` : ''}` : '';
+  return notifyManagement(businessId, {
+    type: 'CASH_PURCHASE_PAYMENT', severity: 'warning', branchId,
+    title: `Cash box money used to pay a purchase · ${who}`,
+    message: `${who} paid ${nctx.fmt(payment.amount)} in cash from the cash box to ${supplier?.name || 'a supplier'}${forText}.${payment.reference ? ` Ref: ${payment.reference}.` : ''}`,
+    sourceUserId: actor?._id, entityType: 'SupplierPayment', entityId: payment._id,
+    data: {
+      paymentNumber: payment.paymentNumber, amount: payment.amount, method: 'CASH', reference: payment.reference,
+      supplierId: supplier?._id, supplierName: supplier?.name, purchases, paidBy: who, currency: nctx.currency,
+    },
+  });
+}
+
+/**
+ * A product (or variant) was saved with a cost price HIGHER than its selling price: it sells at a loss.
+ * Tells every active owner / admin / manager, naming the product, its cost, its selling price and who saved it.
+ * items: [{ name, variantName?, costPrice, sellingPrice }] (cents); action: 'created' | 'edited'
+ */
+async function notifyCostAboveSelling(businessId, actor, items, { action = 'edited', productId } = {}) {
+  if (!items || !items.length) return [];
+  const nctx = await notifCtx(businessId);
+  const who = actor?.name || 'A staff member';
+  const label = (i) => (i.variantName ? `${i.name} (${i.variantName})` : i.name);
+  const shown = items.slice(0, 3).map((i) => `${label(i)} — cost ${nctx.fmt(i.costPrice)}, selling ${nctx.fmt(i.sellingPrice)}`).join('; ');
+  const more = items.length > 3 ? ` (+${items.length - 3} more)` : '';
+  return notifyManagement(businessId, {
+    type: 'COST_ABOVE_PRICE', severity: 'critical',
+    title: `Cost price above selling price: ${label(items[0])}${items.length > 1 ? ` +${items.length - 1}` : ''}`,
+    message: `${who} ${action} ${items.length === 1 ? 'a product' : `${items.length} products`} with a cost price higher than the selling price: ${shown}${more}.`,
+    sourceUserId: actor?._id, entityType: productId ? 'Product' : undefined, entityId: productId,
+    data: { action, changedBy: who, currency: nctx.currency, items: items.map((i) => ({ name: i.name, variantName: i.variantName, costPrice: i.costPrice, sellingPrice: i.sellingPrice })) },
+  });
+}
+
 /** A receipt QR code that matches no sale was scanned: tell owner / admin / manager (the theft signal). */
 async function notifyFakeReceipt(businessId, scanner, { inputHint, branchId } = {}) {
   const nctx = await notifCtx(businessId);
@@ -577,6 +620,8 @@ module.exports = {
   notifyShortagePayment,
   notifySaleCancelled,
   notifyPriceOverride,
+  notifyCashPurchasePayment,
+  notifyCostAboveSelling,
   notifyFakeReceipt,
   notifyTransferRequested,
   notifyStockLevel,

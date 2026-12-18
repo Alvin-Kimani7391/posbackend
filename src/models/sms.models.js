@@ -146,7 +146,7 @@ const smsMessageSchema = new Schema({
   providerMessageId: { type: String, index: true },
   error: String, sentAt: Date, deliveredAt: Date,
   // Automatic alerts (ready for collection, service due ...). Campaign messages leave these unset.
-  purpose: { type: String, enum: ['READY', 'READY_REMINDER', 'SERVICE_DUE', 'SERVICE_OVERDUE', 'WARRANTY_EXPIRING', 'INSURANCE_EXPIRING', 'LAYAWAY_DUE', 'LAYAWAY_OVERDUE', 'EXPIRY_DIGEST', 'LOW_STOCK_DIGEST', 'OWNER_TEST'], index: true, sparse: true },
+  purpose: { type: String, enum: ['READY', 'READY_REMINDER', 'SERVICE_DUE', 'SERVICE_OVERDUE', 'WARRANTY_EXPIRING', 'INSURANCE_EXPIRING', 'LAYAWAY_DUE', 'LAYAWAY_OVERDUE', 'EXPIRY_DIGEST', 'LOW_STOCK_DIGEST', 'SUSPICIOUS_STOCK_DIGEST', 'ABNORMAL_PRICE_DIGEST', 'OWNER_TEST'], index: true, sparse: true },
   senderSource: { type: String, enum: ['OWN', 'DEFAULT'] },   // which Sender ID was used (shop's own approved one, or the platform default)
   dedupeKey: { type: String },   // one alert per (business, key): a re-run of the reminder job can never text twice
   refType: String, refId: ObjectId,
