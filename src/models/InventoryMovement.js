@@ -23,6 +23,12 @@ const inventoryMovementSchema = new Schema(
     previousStock: { type: Number, required: true },
     newStock: { type: Number, required: true },
 
+    // Manual batch adjustments: which batch moved and its balance before / after (aggregate balance is previousStock / newStock)
+    batchId: { type: Schema.Types.ObjectId, ref: 'Batch' },
+    batchNumber: { type: String },
+    batchPreviousQuantity: { type: Number },
+    batchNewQuantity: { type: Number },
+
     referenceType: { type: String }, // e.g. 'Sale', 'Purchase', 'StockTransfer', 'Refund'
     referenceId: { type: Schema.Types.ObjectId },
     reason: { type: String },

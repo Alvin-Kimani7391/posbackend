@@ -53,3 +53,5 @@ const recallBody = z.object({
 const idParamSchema = z.object({ id: objectId });
 
 module.exports = { availableQuery, alertSettingsBody, unbatchedQuery, backfillBody, listBatchesQuery, expiringQuery, quarantineBody, releaseBody, disposeBody, recallBody, idParamSchema };
+const productBatchesQuery = z.object({ branchId: objectId, productId: objectId, variantId: objectId.optional(), location: z.enum(['RETAIL', 'WAREHOUSE']).optional() });
+Object.assign(module.exports, { productBatchesQuery });

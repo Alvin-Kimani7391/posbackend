@@ -166,6 +166,22 @@ async function approveStocktake(businessId, user, id, { rejectLineIds = [], note
 
       const delta = line.varianceQty;
       const reason = `Stocktake ${doc.stocktakeNumber}: counted ${line.countedQty}, system ${line.systemQtyAtCount}`;
+      const flagLine = async (why) => {
+        line.decision = 'REJECTED'; line.note = `${line.note ? `${line.note} ` : ''}FLAGGED FOR REVIEW: ${why}`.trim();
+        await AuditLog.create([{ businessId, branchId: doc.branchId, userId: user._id, action: 'stocktake.line_flagged', entityType: 'Stocktake', entityId: doc._id, newValue: { line: String(line._id), product: line.nameSnapshot, batchNumber: line.batchNumber, delta, why } }], { session });
+      };
+      const batchSvc = require('./batch.service');
+      if (!line.batchId) {
+        // An aggregate count of a batch-tracked product that HAS batches cannot say which batch differs: never invent batch quantities.
+        const prod = await require('../models/Product').findOne({ _id: line.productId, businessId }).select('trackBatch').session(session);
+        if (prod?.trackBatch && await Batch.exists({ businessId, branchId: doc.branchId, productId: line.productId, variantId: line.variantId || null, status: 'active', quantity: { $gt: 0 } }).session(session)) {
+          await flagLine('this product is tracked by batch; an aggregate count cannot be applied. Count it batch by batch.'); continue;
+        }
+      } else {
+        const bt = await Batch.findOne({ _id: line.batchId, businessId }).session(session);
+        const chk = bt && bt.status === 'active' ? await batchSvc.checkPoolCoversBatches(bt, session) : null;
+        if (chk && !chk.ok) { await flagLine(`batches hold ${chk.batched} but stock shows ${chk.onHand}; physical reconciliation needed first.`); continue; }
+      }
 
       if (line.batchId) {
         // Batch line: change the batch and sellable stock together. Refuse if the batch changed state or cannot cover a loss.
@@ -178,7 +194,7 @@ async function approveStocktake(businessId, user, id, { rejectLineIds = [], note
       await applyStockChange({
         businessId, branchId: doc.branchId, productId: line.productId, variantId: line.variantId || null,
         quantityDelta: delta, type: delta > 0 ? 'ADJUSTMENT_IN' : 'ADJUSTMENT_OUT', referenceType: 'Stocktake', referenceId: doc._id,
-        reason, performedBy: user._id, session, clampAtZero: true, // a count can never leave stock below 0
+        reason, performedBy: user._id, session, clampAtZero: !line.batchId, // a count can never leave stock below 0 (batch lines are checked strictly: batch and aggregate move together or not at all)
       });
       line.decision = 'APPROVED';
       net += line.varianceValue;

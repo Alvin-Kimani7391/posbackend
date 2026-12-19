@@ -79,6 +79,7 @@ async function applyStockChange({
   businessId, branchId, productId, variantId = null,
   quantityDelta, type, referenceType, referenceId, reason, performedBy,
   session, allowNegative = false, occurredAt = undefined, location = 'RETAIL', warehouseId = null,
+  batchInfo = null, // manual batch adjustments: { batchId, batchNumber, previousQuantity, newQuantity } written on the ledger row
   clampAtZero = false, // NEVER-NEGATIVE: take only what is really on hand (never below 0). The shortfall is reported in the result (shortBy) and written on the ledger row. For flows that must not be blocked (goods already left the shop) but must not produce negative stock.
   fromReserved = false, // consuming units that were reserved (layaway): takes them out of quantity AND reservedQuantity (retail stock only)
 }) {
@@ -148,7 +149,8 @@ async function applyStockChange({
   const previousStock = updated.quantity - quantityDelta;
 
   const [movement] = await InventoryMovement.create(
-    [{ businessId, branchId, productId, variantId, location, warehouseId: location === 'WAREHOUSE' ? warehouseId : undefined, type, quantity: quantityDelta, previousStock, newStock: updated.quantity, referenceType, referenceId, reason, createdAt: occurredAt, performedBy }],
+    [{ businessId, branchId, productId, variantId, location, warehouseId: location === 'WAREHOUSE' ? warehouseId : undefined, type, quantity: quantityDelta, previousStock, newStock: updated.quantity, referenceType, referenceId, reason, createdAt: occurredAt, performedBy,
+      ...(batchInfo ? { batchId: batchInfo.batchId, batchNumber: batchInfo.batchNumber, batchPreviousQuantity: batchInfo.previousQuantity, batchNewQuantity: batchInfo.newQuantity } : {}) }],
     { session }
   );
 
@@ -352,14 +354,20 @@ async function getMovements(businessId, { branchId, productId, variantId, catego
   return { items, total, page, limit, pages: Math.ceil(total / limit) || 1, summary: { count: total, unitsIn, unitsOut, net: round3(unitsIn - unitsOut) } };
 }
 
-/** Manual stock adjustment (storekeeper correcting a count, marking damage/loss, etc). Runs its own transaction, or joins the caller's when `session` is given. */
-async function adjustStock(businessId, branchId, userId, { productId, variantId, quantity: rawQuantity, unitId, reason, type, location = 'RETAIL', session: externalSession = null }) {
+/**
+ * Manual stock adjustment (storekeeper correcting a count, marking damage/loss, etc). Runs its own transaction, or joins the caller's when `session` is given.
+ * Batch-tracked products: the adjustment names ONE batch (batchId, or batchNumber + expiry for an addition). The batch quantity and the
+ * aggregate inventory change by the same amount in the same transaction, or neither changes. See batch-adjustment.service.
+ */
+async function adjustStock(businessId, branchId, userId, { productId, variantId, quantity: rawQuantity, unitId, reason, type, location = 'RETAIL', batchId, batchNumber, expiryDate, manufacturingDate, costPrice, unbatched, clientRequestId, session: externalSession = null }) {
   // externalSession: the caller's open transaction (e.g. the offline stock event marker). Everything below joins it.
   const adjProduct = await assertItemExists(businessId, productId, variantId, externalSession);
   const { quantity } = await toBaseQuantity(businessId, adjProduct, rawQuantity, unitId, externalSession);
   if (location === 'WAREHOUSE') await assertWarehouseEnabled(businessId, externalSession);
   const business = await withSession(Business.findById(businessId), externalSession);
-  const allowNegative = !!business?.settings?.allowNegativeStock;
+  const { applyBatchAdjustment, isBatchTracked } = require('./batch-adjustment.service'); // lazy: it requires batch.service, which requires this module
+  // Batch-tracked stock may never go negative, whatever the business setting says: a negative total would be phantom stock.
+  const allowNegative = !isBatchTracked(adjProduct) && !!business?.settings?.allowNegativeStock;
 
   // ADJUSTMENT_IN/OUT, DAMAGE, EXPIRED, LOST are all manual adjustment types;
   // the sign of quantityDelta is derived from the type + the (always
@@ -367,19 +375,45 @@ async function adjustStock(businessId, branchId, userId, { productId, variantId,
   const outboundTypes = ['ADJUSTMENT_OUT', 'DAMAGE', 'EXPIRED', 'LOST'];
   const quantityDelta = outboundTypes.includes(type) ? -Math.abs(quantity) : Math.abs(quantity);
 
-  return inTransaction(externalSession, async (session) => {
+  const core = () => inTransaction(externalSession, async (session) => {
+    if (clientRequestId && !externalSession) {
+      // Duplicate-submit guard: the marker commits with the stock change, so a repeated request id can never apply twice.
+      const OfflineStockEvent = require('../models/OfflineStockEvent');
+      await OfflineStockEvent.create([{ businessId, deviceId: `web:${userId}`, clientEventId: String(clientRequestId), eventType: 'STOCK_ADJUST' }], { session });
+    }
+    let onHand = null;
+    if (unbatched && location !== 'WAREHOUSE') {
+      const row = await BranchInventory.findOne({ businessId, branchId, productId, variantId: variantId || null }).session(session);
+      onHand = row ? row.quantity : 0;
+    }
+    // 1) the selected batch (throws, changing nothing, if it cannot take the change)
+    const batch = await applyBatchAdjustment({
+      businessId, branchId, product: adjProduct, variantId: variantId || null, type, quantity, location,
+      input: { batchId, batchNumber, expiryDate, manufacturingDate, costPrice, unbatched }, onHand, userId, session,
+    });
+    // 2) the aggregate inventory + ledger row, in the same transaction
     const result = await applyStockChange({
       businessId, branchId, productId, variantId: variantId || null,
       quantityDelta, type, referenceType: 'ManualAdjustment', referenceId: null,
-      reason, performedBy: userId, session, allowNegative, location,
+      reason, performedBy: userId, session, allowNegative, location, batchInfo: batch,
     });
 
     await AuditLog.create(
-      [{ businessId, branchId, userId, action: 'inventory.adjust', entityType: location === 'WAREHOUSE' ? 'WarehouseInventory' : 'BranchInventory', entityId: result.branchInventory._id, newValue: { type, quantityDelta, reason, location } }],
+      [{ businessId, branchId, userId, action: 'inventory.adjust', entityType: location === 'WAREHOUSE' ? 'WarehouseInventory' : 'BranchInventory', entityId: result.branchInventory._id,
+        newValue: { type, quantityDelta, reason, location, inventoryBefore: result.movement?.previousStock, inventoryAfter: result.movement?.newStock, ...(batch ? { batch } : {}) } }],
       { session }
     );
-    return result;
+    return batch ? { ...result, batch } : result;
   });
+
+  if (!clientRequestId || externalSession) return core();
+  try {
+    return await core();
+  } catch (err) {
+    const kp = err && (err.keyPattern || (err.errorResponse && err.errorResponse.keyPattern));
+    if (err && err.code === 11000 && kp && 'clientEventId' in kp && 'deviceId' in kp) return { duplicate: true }; // already applied by the first submission
+    throw err;
+  }
 }
 
 /**

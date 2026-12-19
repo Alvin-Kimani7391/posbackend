@@ -41,3 +41,9 @@ exports.updateAlertSettings = catchAsync(async (req, res) =>
 // "Run it now": recomputes and notifies management immediately (the daily job does the same on a schedule).
 exports.runAlertsNow = catchAsync(async (req, res) =>
   sendSuccess(res, 200, 'Expiry check done', await require('../services/expiryAlerts.service').runForBusiness(req.businessId, { force: true })));
+
+exports.productBatches = catchAsync(async (req, res) =>
+  sendSuccess(res, 200, 'Product batches fetched', await batchService.listProductBatches(req.businessId, req.query)));
+
+exports.reconcile = catchAsync(async (req, res) =>
+  sendSuccess(res, 200, 'Batch reconciliation report', await require('../services/batch-reconciliation.service').reconcile(req.businessId, { branchId: req.query.branchId, location: req.query.location, flag: req.query.flag === 'true' })));

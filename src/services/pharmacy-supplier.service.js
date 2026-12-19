@@ -55,7 +55,13 @@ async function assertApprovedForPurchase({ business, supplier, products }) {
 }
 
 // ------------------------------------------------------------------ returns to supplier
-async function createReturn(businessId, branchId, user, { supplierId, purchaseId, recallId, lines, notes }) {
+async function createReturn(businessId, branchId, user, args) {
+  try { return await createReturnTx(businessId, branchId, user, args); } catch (err) {
+    if (err && err.code === 'BATCH_AGGREGATE_MISMATCH') if (err.batchId) await batchService.flagBatchDiscrepancy(err.batchId, err.message);
+    throw err;
+  }
+}
+async function createReturnTx(businessId, branchId, user, { supplierId, purchaseId, recallId, lines, notes }) {
   const supplier = await Supplier.findOne({ _id: supplierId, businessId });
   if (!supplier) throw ApiError.badRequest('Supplier not found', 'INVALID_SUPPLIER');
   const ids = lines.map((l) => String(l.batchId));
@@ -67,17 +73,24 @@ async function createReturn(businessId, branchId, user, { supplierId, purchaseId
       if (!batch) throw ApiError.badRequest('Batch not found at this branch', 'BATCH_NOT_FOUND');
       if (batch.supplierId && String(batch.supplierId) !== String(supplierId)) throw ApiError.badRequest(`Batch ${batch.batchNumber} was supplied by someone else. Return it to the right supplier.`, 'WRONG_SUPPLIER');
       if (!['active', 'quarantined', 'recalled'].includes(batch.status)) throw ApiError.conflict(`Batch ${batch.batchNumber} is ${batch.status}`, 'INVALID_BATCH_STATE');
+      if (!(l.quantity > 0)) throw ApiError.badRequest('Return quantity must be greater than zero', 'INVALID_QUANTITY');
+      if (!(batch.quantity > 0)) throw ApiError.conflict(`Batch ${batch.batchNumber} has no stock left to return`, 'BATCH_EMPTY');
       if (l.quantity > batch.quantity) throw ApiError.badRequest(`Batch ${batch.batchNumber} only has ${batch.quantity} left`, 'EXCEEDS_BATCH', [{ available: batch.quantity }]);
+      if (batch.status === 'active') {
+        const chk = await batchService.checkPoolCoversBatches(batch, session);
+        if (!chk.ok) { const e = ApiError.conflict(`Batch ${batch.batchNumber}: batches hold ${chk.batched} but stock shows ${chk.onHand}. Return blocked: needs a physical count and reconciliation.`, 'BATCH_AGGREGATE_MISMATCH'); e.batchId = batch._id; throw e; }
+      }
       const product = await Product.findOne({ _id: batch.productId, businessId }).session(session);
+      // Atomic and batch-specific: the guard is in the filter, so concurrent / repeated returns can never take more than is there.
+      const taken = await Batch.findOneAndUpdate({ _id: batch._id, businessId, branchId, status: batch.status, quantity: { $gte: l.quantity } }, { $inc: { quantity: -l.quantity } }, { new: true, session });
+      if (!taken) throw ApiError.conflict(`Batch ${batch.batchNumber} no longer has ${l.quantity} unit(s) to return`, 'EXCEEDS_BATCH');
+      if (taken.quantity === 0 && taken.status === 'active') { taken.status = 'depleted'; taken.statusReason = 'Returned to supplier'; taken.statusChangedAt = new Date(); taken.statusChangedBy = user._id; await taken.save({ session }); }
       if (batch.status === 'active') { // held batches are already outside sellable stock
         await applyStockChange({
           businessId, branchId, productId: batch.productId, variantId: batch.variantId || null, quantityDelta: -l.quantity, type: 'ADJUSTMENT_OUT',
           referenceType: 'SupplierReturn', referenceId: batch._id, reason: `Returned to ${supplier.name}: batch ${batch.batchNumber} (${l.reason})`, performedBy: user._id, session, location: batchService.locOf(batch),
         });
       }
-      batch.quantity -= l.quantity;
-      if (batch.quantity === 0 && batch.status === 'active') { batch.status = 'depleted'; batch.statusReason = 'Returned to supplier'; batch.statusChangedAt = new Date(); batch.statusChangedBy = user._id; }
-      await batch.save({ session });
       const value = Math.round((batch.costPrice || 0) * l.quantity); total += value;
       built.push({ batchId: batch._id, productId: batch.productId, nameSnapshot: product?.name, batchNumber: batch.batchNumber, expiryDate: batch.expiryDate, quantity: l.quantity, unitCost: batch.costPrice || 0, reason: l.reason });
     }

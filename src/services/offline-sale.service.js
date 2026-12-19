@@ -36,6 +36,7 @@ const { ROLES } = require('../constants/roles');
 const { verifyOfflineGrant } = require('../utils/offlineGrant');
 const { getPolicy } = require('../utils/offlinePolicy');
 const { applyStockChange } = require('./inventory.service');
+const { allocateOfflineSale } = require('./offline-batch-allocation.service');
 const { computeLineItem, computeSaleTotals } = require('./sale-pricing.util');
 const { PRICE_TYPES, resolveUnitPrice, sumQuantityByProduct } = require('../utils/wholesale');
 const { resolveUnit, wholesaleUnitPrice, retailUnitPrice, wholesaleFloorPerBase, round3 } = require('../utils/units');
@@ -368,18 +369,42 @@ async function ingestOfflineSale(ctx) {
       const invoiceSeq = await nextSequence(businessId, `invoice:branch:${branchId}`, session);
       const invoiceNumber = `${(business.receiptSettings && business.receiptSettings.invoicePrefix) || 'INV'}-${branch.code || 'MAIN'}-${pad(invoiceSeq)}`;
 
-      // Stock, serials, batches. Negative stock is ACCEPTED (the goods are gone) and flagged.
+      // Stock, serials, batches.
+      // Batch-tracked lines (Stage 3): the SERVER allocates from current database batches, FIFO, eligible batches only, in this
+      // transaction. If eligible stock is short the sale is held for review (never phantom stock, never negative). An owner-forced
+      // release records only what really exists and flags the shortfall. Non-batch products keep the old clamped behaviour.
+      const allocByItem = new Map();
       for (const item of built) {
         const { product, baseQuantity: quantity } = item._meta; // stock always moves in BASE units
-        if (product.trackInventory) {
+        const batched = !!(product.trackBatch || item.batchId);
+        let deduct = quantity;
+        if (batched && product.trackInventory) {
+          const strict = !!(business.featureSettings && business.featureSettings.quarantineManagement);
+          const r = await allocateOfflineSale({
+            businessId, branchId: stockBranchId, warehouseId: warehouse ? warehouse._id : null, location: stockLocation,
+            productId: item.productId, variantId: item.variantId || null, baseQuantity: quantity,
+            pickedBatchId: item.batchId || null, allowUnbatched: !strict, saleId, session,
+          });
+          if (r.uncovered > 0 && !force) {
+            throw new IngestRejection('INSUFFICIENT_BATCH_STOCK', `${item.nameSnapshot}: ${r.covered} of ${quantity} unit(s) are available in eligible (in-date, active) batches; ${r.uncovered} short. Expired, held or empty batches cannot fulfil a sale. The sale is held for review and nothing was deducted.`, { releasable: true });
+          }
+          if (r.uncovered > 0) txFlags.push(flag('BATCH_SHORT', 'HIGH', `${item.nameSnapshot}: ${r.uncovered} unit(s) sold were not covered by any eligible batch (released by the owner). Count the stock.`));
+          if (r.notes.includes('PICKED_BATCH_INELIGIBLE')) txFlags.push(flag('BATCH_PICK_IGNORED', 'WARN', `${item.nameSnapshot}: the batch chosen at the till was expired, held or empty; the oldest eligible batches were used instead`));
+          if (r.allocations.length) allocByItem.set(item, r.allocations);
+          deduct = r.covered; // aggregate moves only by what batches (and allowed unbatched stock) really supplied
+        } else if (batched) {
+          // batch-tracked but inventory not tracked: nothing to deduct
+          deduct = 0;
+        }
+        if (product.trackInventory && deduct > 0) {
           const r = await applyStockChange({
             businessId, branchId: stockBranchId, location: stockLocation, warehouseId: warehouse ? warehouse._id : null, productId: item.productId, variantId: item.variantId || null,
-            quantityDelta: -quantity, type: 'SALE', referenceType: 'Sale', referenceId: saleId,
+            quantityDelta: -deduct, type: 'SALE', referenceType: 'Sale', referenceId: saleId,
             reason: `Offline sale ${receiptNumber}`, performedBy: cashier._id, session, clampAtZero: true,
             occurredAt: soldAt,
           });
           // The goods are gone so the sale is accepted, but stock never goes below 0: if the books had less than was sold, the gap is flagged for review.
-          if (r.shortBy > 0) txFlags.push(flag('NEGATIVE_STOCK', 'WARN', `${item.nameSnapshot}: ${quantity} sold but only ${quantity - r.shortBy} on the books. Stock is now 0. Check for stock that was never received.`));
+          if (r.shortBy > 0) txFlags.push(flag('NEGATIVE_STOCK', 'WARN', `${item.nameSnapshot}: ${deduct} sold but only ${deduct - r.shortBy} on the books. Stock is now 0. Check for stock that was never received.`));
         }
         if (product.trackSerialNumber && item.serialNumbers && item.serialNumbers.length) {
           for (const sn of item.serialNumbers) {
@@ -390,19 +415,6 @@ async function ingestOfflineSale(ctx) {
             );
             if (!updated) txFlags.push(flag('SERIAL_UNAVAILABLE', 'HIGH', `Serial number ${sn} was not in stock`));
           }
-        }
-        if (item.batchId) {
-          // Batch quantity also never goes below 0 (one atomic update that floors at zero); a shortfall is flagged.
-          const before = await Batch.findOneAndUpdate({ _id: item.batchId, businessId }, [{ $set: { quantity: { $max: [0, { $subtract: ['$quantity', quantity] }] } } }], { session, new: false });
-          const b = before ? { ...before.toObject(), quantity: Math.max(0, before.quantity - quantity) } : null;
-          if (!b) txFlags.push(flag('BATCH_NOT_FOUND', 'WARN', `Batch for ${item.nameSnapshot} was not found`));
-          else {
-            if (before.quantity < quantity) txFlags.push(flag('BATCH_SHORT', 'WARN', `Batch for ${item.nameSnapshot} had only ${before.quantity} left, ${quantity} sold`));
-            if (b.quantity <= 0 && before.status === 'active') await Batch.updateOne({ _id: item.batchId, businessId }, { $set: { status: 'depleted' } }, { session });
-          }
-          // The goods are gone, so the sale is accepted, but a sale from an expired / held batch must be reviewed.
-          if (b && (b.status === 'quarantined' || b.status === 'recalled')) txFlags.push(flag('BATCH_HELD', 'HIGH', `${item.nameSnapshot}: batch ${b.batchNumber} is ${b.status}`));
-          else if (b && b.expiryDate && new Date(b.expiryDate) < new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate()))) txFlags.push(flag('BATCH_EXPIRED', 'HIGH', `${item.nameSnapshot}: batch ${b.batchNumber} had expired`));
         }
       }
 
@@ -491,7 +503,7 @@ async function ingestOfflineSale(ctx) {
         [{
           _id: saleId, businessId, branchId, receiptNumber, invoiceNumber,
           customerId: customer ? customer._id : undefined, cashierId: cashier._id, shiftId: shift ? shift._id : undefined,
-          items: built.map(({ _meta, ...rest }) => rest),
+          items: built.map((bi) => { const { _meta, ...rest } = bi; const al = allocByItem.get(bi); if (al) return { ...rest, batchAllocations: al, batchId: al[0].batchId }; delete rest.batchId; return rest; }),
           subtotal: totals.subtotal, itemDiscount: totals.itemDiscount, cartDiscount, tax: totals.tax, total: totals.total,
           amountPaid: paidAmount, balance, paymentStatus, saleStatus: 'COMPLETED', source: 'SYNC', notes: s.notes,
           channel, warehouseId: warehouse ? warehouse._id : undefined,

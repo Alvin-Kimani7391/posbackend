@@ -104,7 +104,13 @@ async function eligibility(businessId, purchaseId) {
 }
 
 // ---------------------------------------------------------------- make a return
-async function createReturn(businessId, userId, purchaseId, { reason, reasonNote, returnDate, creditNoteNumber, notes, lines }) {
+async function createReturn(businessId, userId, purchaseId, args) {
+  try { return await createReturnTx(businessId, userId, purchaseId, args); } catch (err) {
+    if (err && err.code === 'BATCH_AGGREGATE_MISMATCH' && err.batchId) await require('./batch.service').flagBatchDiscrepancy(err.batchId, err.message);
+    throw err;
+  }
+}
+async function createReturnTx(businessId, userId, purchaseId, { reason, reasonNote, returnDate, creditNoteNumber, notes, lines }) {
   const dup = new Set();
   lines.forEach((l) => { if (dup.has(l.itemIndex)) throw ApiError.badRequest('A product is listed twice. Combine the quantities on one line.', 'DUPLICATE_LINE'); dup.add(l.itemIndex); });
 
@@ -169,9 +175,12 @@ async function createReturn(businessId, userId, purchaseId, { reason, reasonNote
         for (const b of pool) {
           if (need <= 0) break;
           const take = Math.min(b.quantity, need);
-          b.quantity = round3(b.quantity - take);
-          if (b.quantity === 0) { b.status = 'depleted'; b.statusReason = 'Returned to supplier'; b.statusChangedAt = new Date(); b.statusChangedBy = userId; }
-          await b.save({ session });
+          const chk = await require('./batch.service').checkPoolCoversBatches(b, session);
+          if (!chk.ok) { const e = ApiError.conflict(`${item.nameSnapshot}: batch ${b.batchNumber} holds ${chk.batched} but stock shows ${chk.onHand}. Return blocked: needs a physical count.`, 'BATCH_AGGREGATE_MISMATCH'); e.batchId = b._id; throw e; }
+          // Atomic: the guard is in the filter, so concurrent / repeated returns can never take more than the batch holds.
+          const tb = await Batch.findOneAndUpdate({ _id: b._id, businessId, status: 'active', quantity: { $gte: take } }, { $inc: { quantity: -take } }, { new: true, session });
+          if (!tb) throw ApiError.conflict(`${item.nameSnapshot}: batch ${b.batchNumber} no longer holds ${take} unit(s)`, 'BATCH_STOCK_SHORT');
+          if (tb.quantity === 0) { tb.status = 'depleted'; tb.statusReason = 'Returned to supplier'; tb.statusChangedAt = new Date(); tb.statusChangedBy = userId; await tb.save({ session }); }
           entry.batches.push({ batchId: b._id, batchNumber: b.batchNumber, quantity: take });
           need = round3(need - take);
         }
