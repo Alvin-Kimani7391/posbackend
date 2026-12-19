@@ -201,6 +201,32 @@ async function createPurchase(
         { session }
       );
     });
+
+    // "Update prices with this purchase" can set a cost price above the selling price: tell the owner / managers.
+    // Runs after the transaction committed and never throws.
+    if (priceUpdates.length) {
+      try {
+        const productService = require('./product.service');
+        const prods = await Product.find({ businessId, _id: { $in: priceUpdates.map((u) => u.productId) } }).select('name costPrice sellingPrice').lean();
+        const variantIds = priceUpdates.filter((u) => u.variantId).map((u) => u.variantId);
+        const vars = variantIds.length ? await ProductVariant.find({ businessId, _id: { $in: variantIds } }).select('sku attributes costPrice sellingPrice productId').lean() : [];
+        const prodById = new Map(prods.map((p) => [String(p._id), p]));
+        const varById = new Map(vars.map((v) => [String(v._id), v]));
+        const entries = [];
+        priceUpdates.forEach((u) => {
+          const p = prodById.get(String(u.productId));
+          if (!p) return;
+          const v = u.variantId ? varById.get(String(u.variantId)) : null;
+          if (u.variantId && !v) return;
+          entries.push(v
+            ? { productId: p._id, name: p.name, variantName: productService.variantLabel(v), costPrice: v.costPrice, sellingPrice: v.sellingPrice }
+            : { productId: p._id, name: p.name, costPrice: p.costPrice, sellingPrice: p.sellingPrice });
+        });
+        await productService.alertCostAboveSelling(businessId, userId, 'edited', entries);
+      } catch (e) {
+        console.error('[purchase] cost-above-price notification failed:', e.message);
+      }
+    }
     return purchase;
   } finally {
     session.endSession();

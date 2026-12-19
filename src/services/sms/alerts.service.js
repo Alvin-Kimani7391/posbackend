@@ -42,12 +42,14 @@ const DEFAULT_TEMPLATES = {
   layawayOverdue: 'Hi {name}, your layaway {job} at {shop} is overdue. Balance: KES {balance}. Please pay or call{shopPhoneText} to avoid cancellation.',
   lowStockDigest: 'Low stock {shop}: {low} item(s) running low and {out} out of stock. Most urgent: {items}. Open Inventory to reorder.',
   expiryDigest: 'Expiry alert {shop}: {expired} batch(es) expired and {expiring} expiring within {days} days. Soonest: {items}. Open Batches & expiry to act.',
+  suspiciousStock: 'Stock check {shop}: {count} product(s) have suspicious stock (below zero or above {max}). Check: {items}. Open Inventory to fix.',
+  abnormalPrice: 'Price check {shop}: {count} product(s) have abnormal prices (cost above price, zero price or very high markup). Check: {items}.',
 };
-const PLACEHOLDERS = ['name', 'shop', 'shopPhone', 'shopPhoneText', 'item', 'job', 'plate', 'balance', 'balanceText', 'date', 'dueText', 'days', 'expired', 'expiring', 'items', 'low', 'out'];
+const PLACEHOLDERS = ['name', 'shop', 'shopPhone', 'shopPhoneText', 'item', 'job', 'plate', 'balance', 'balanceText', 'date', 'dueText', 'days', 'expired', 'expiring', 'items', 'low', 'out', 'count', 'max'];
 const SAMPLE = {
   name: 'Wanjiru', shop: 'Your Shop', shopPhone: '0712345678', shopPhoneText: ' or call 0712345678', item: 'Samsung A15', job: 'RPR-000123', plate: 'KDG 123A',
   balance: '2,500', balanceText: ' Balance: KES 2,500.', date: '12 Nov', dueText: 'is due for service on 12 Nov', days: '3',
-  expired: '2', expiring: '5', items: 'Amoxicillin 500mg (12 Nov), Panadol (20 Nov)', low: '6', out: '2',
+  expired: '2', expiring: '5', items: 'Amoxicillin 500mg (12 Nov), Panadol (20 Nov)', low: '6', out: '2', count: '3', max: '10,000',
 };
 
 const dateText = (d) => new Date(d).toLocaleDateString('en-KE', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Africa/Nairobi' });
@@ -84,6 +86,8 @@ function effective(b) {
     layawayDue: { enabled: !!a.layawayDue?.enabled, daysBefore: a.layawayDue?.daysBefore ?? 3, template: a.layawayDue?.template || '', overdueTemplate: a.layawayDue?.overdueTemplate || '' },
     lowStockDigest: { enabled: !!a.lowStockDigest?.enabled, frequency: a.lowStockDigest?.frequency === 'daily' ? 'daily' : 'weekly', includeOutOfStock: a.lowStockDigest?.includeOutOfStock !== false, template: a.lowStockDigest?.template || '' },
     expiryDigest: { enabled: !!a.expiryDigest?.enabled, frequency: a.expiryDigest?.frequency === 'daily' ? 'daily' : 'weekly', daysBefore: a.expiryDigest?.daysBefore ?? 30, template: a.expiryDigest?.template || '' },
+    suspiciousStock: { enabled: !!a.suspiciousStock?.enabled, frequency: a.suspiciousStock?.frequency === 'weekly' ? 'weekly' : 'daily', template: a.suspiciousStock?.template || '' },
+    abnormalPrice: { enabled: !!a.abnormalPrice?.enabled, frequency: a.abnormalPrice?.frequency === 'weekly' ? 'weekly' : 'daily', template: a.abnormalPrice?.template || '' },
   };
 }
 
@@ -137,7 +141,7 @@ async function updateSettings(businessId, patch) {
 
 /** What a template will look like (sample data) and how many credits one text costs. */
 function preview(kind, template) {
-  const key = { ready: 'ready', readyReminder: 'readyReminder', layawayDue: 'layawayDue', layawayOverdue: 'layawayOverdue', serviceDue: 'serviceDue', serviceOverdue: 'serviceOverdue', warrantyExpiring: 'warrantyExpiring', insuranceExpiring: 'insuranceExpiring', expiryDigest: 'expiryDigest', lowStockDigest: 'lowStockDigest' }[kind];
+  const key = { ready: 'ready', readyReminder: 'readyReminder', layawayDue: 'layawayDue', layawayOverdue: 'layawayOverdue', serviceDue: 'serviceDue', serviceOverdue: 'serviceOverdue', warrantyExpiring: 'warrantyExpiring', insuranceExpiring: 'insuranceExpiring', expiryDigest: 'expiryDigest', lowStockDigest: 'lowStockDigest', suspiciousStock: 'suspiciousStock', abnormalPrice: 'abnormalPrice' }[kind];
   if (!key) throw ApiError.badRequest('Unknown alert type', 'BAD_KIND');
   checkTemplate('template', template);
   const text = render(template || DEFAULT_TEMPLATES[key], SAMPLE);
@@ -469,6 +473,48 @@ async function sendLowStockDigest(businessId, summary, { manual = false } = {}) 
   return out;
 }
 
+/* ------------------------------ product watch digest (suspicious stock / abnormal prices) ------------------------------ */
+const WATCH = {
+  suspiciousStock: { purpose: 'SUSPICIOUS_STOCK_DIGEST', prefix: 'susstock' },
+  abnormalPrice: { purpose: 'ABNORMAL_PRICE_DIGEST', prefix: 'abprice' },
+};
+
+/**
+ * Text the shop OWNER(S) about suspicious stock (kind 'suspiciousStock') or abnormal prices (kind 'abnormalPrice').
+ * `summary` = { count, max?, top: [{ short }] } from productWatch.service. Opt-in; uses SMS credits; once per day / week
+ * per owner (or once per hour when the owner pressed "check now"). Never throws. Returns { queued, skipped, reason? }.
+ */
+async function sendProductWatchDigest(businessId, kind, summary, { manual = false } = {}) {
+  const out = { queued: 0, skipped: 0 };
+  try {
+    const meta = WATCH[kind];
+    if (!meta) return { ...out, reason: 'BAD_KIND' };
+    const biz = await loadBusiness(businessId);
+    if (!biz || !biz.cfg[kind].enabled) return { ...out, reason: 'DISABLED' };
+    const d = biz.cfg[kind];
+    if (!summary || !summary.count) return { ...out, reason: 'NOTHING' };
+
+    const eatNow = new Date(Date.now() + EAT_OFFSET);
+    const ymd = eatNow.toISOString().slice(0, 10);
+    const monday = new Date(eatNow); monday.setUTCDate(monday.getUTCDate() - ((monday.getUTCDay() + 6) % 7));
+    const periodKey = manual ? `now-${eatNow.toISOString().slice(0, 13)}` : d.frequency === 'weekly' ? `wk-${monday.toISOString().slice(0, 10)}` : ymd;
+
+    const items = (summary.top || []).slice(0, 3).map((t) => asciiOnly(t.short)).filter(Boolean).join(', ') || '-';
+    const text = render(d.template || DEFAULT_TEMPLATES[kind], { ...ctxBase(biz), count: summary.count, max: (summary.max || 10000).toLocaleString('en-KE'), items });
+
+    const owners = await ownersToText(businessId);
+    if (!owners.length) out.reason = 'NO_OWNER';
+    for (const o of owners) {
+      const r = await enqueue(businessId, biz.cfg, {
+        phone: o.phone, name: o.name, text, purpose: meta.purpose, dedupeKey: `${meta.prefix}:${businessId}:${periodKey}:${o._id}`,
+        refType: 'Business', refId: businessId, respectOptOut: false, bypassQuiet: manual,
+      });
+      if (r.queued) out.queued += 1; else { out.skipped += 1; out.reason = r.skipped; }
+    }
+  } catch (e) { console.error('[sms alerts] product watch digest failed', String(businessId), e.message); }
+  return out;
+}
+
 /** One business, all enabled reminder types. Capped so one tick cannot flood the SMS queue. */
 async function runReminders(businessId, { limit = 200 } = {}) {
   const biz = await loadBusiness(businessId);
@@ -491,4 +537,4 @@ async function listMessages(businessId, { purpose, status, page = 1, limit = 20 
   return { items, total, page, limit, pages: Math.ceil(total / limit) };
 }
 
-module.exports = { DEFAULT_TEMPLATES, PLACEHOLDERS, render, nextSendTime, effective, getSettings, updateSettings, preview, enqueue, onReady, runReminders, listMessages, readyAtOf, sendExpiryDigest, sendLowStockDigest, sendOwnerTest, ownersToText };
+module.exports = { DEFAULT_TEMPLATES, PLACEHOLDERS, render, nextSendTime, effective, getSettings, updateSettings, preview, enqueue, onReady, runReminders, listMessages, readyAtOf, sendExpiryDigest, sendLowStockDigest, sendProductWatchDigest, sendOwnerTest, ownersToText };

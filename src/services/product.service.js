@@ -2,6 +2,7 @@ const Product = require('../models/Product');
 const ProductVariant = require('../models/ProductVariant');
 const Category = require('../models/Category');
 const Business = require('../models/Business');
+const User = require('../models/User');
 const BranchInventory = require('../models/BranchInventory');
 const WarehouseInventory = require('../models/WarehouseInventory');
 const AuditLog = require('../models/AuditLog');
@@ -12,6 +13,28 @@ const { normalizeBarcode, releaseArchivedBarcodes, findBarcodeOwner } = require(
 
 /** Shops and supermarkets can always sell wholesale / use pack units: switch the feature on the first time it is used. */
 const SHOP_TYPES = ['supermarket', 'general_shop'];
+
+/** Readable variant name, e.g. "M / Black" (falls back to the SKU). Works for documents and lean objects. */
+function variantLabel(v) {
+  const attrs = v.attributes instanceof Map ? [...v.attributes.values()] : Object.values(v.attributes || {});
+  return attrs.filter(Boolean).join(' / ') || v.sku || '';
+}
+
+/**
+ * Tells the owner / managers when a product (or variant) is saved with a COST price higher than its SELLING price.
+ * entries: [{ productId, name, variantName?, costPrice, sellingPrice }] in cents. Never throws: a notification
+ * problem must never block or fail a product save.
+ */
+async function alertCostAboveSelling(businessId, userId, action, entries) {
+  try {
+    const bad = entries.filter((e) => Number(e.costPrice) > 0 && Number(e.costPrice) > Number(e.sellingPrice || 0));
+    if (!bad.length) return;
+    const actor = await User.findById(userId).select('name role').lean();
+    await require('./notification.service').notifyCostAboveSelling(businessId, actor || { _id: userId }, bad, { action, productId: bad[0].productId });
+  } catch (e) {
+    console.error('[product] cost-above-price notification failed:', e.message);
+  }
+}
 async function autoEnableForShops(business, businessId, key) {
   if (!business || !SHOP_TYPES.includes(business.businessType)) return;
   await Business.updateOne({ _id: businessId }, { $set: { [`featureSettings.${key}`]: true } });
@@ -254,6 +277,11 @@ async function createProduct(businessId, userId, data) {
     },
   });
 
+  await alertCostAboveSelling(businessId, userId, 'created', [
+    ...(createdVariants.length ? [] : [{ productId: product._id, name: product.name, costPrice: product.costPrice, sellingPrice: product.sellingPrice }]),
+    ...createdVariants.map((v) => ({ productId: product._id, name: product.name, variantName: variantLabel(v), costPrice: v.costPrice, sellingPrice: v.sellingPrice })),
+  ]);
+
   const obj = product.toObject();
   obj.variants = createdVariants;
   return obj;
@@ -343,6 +371,10 @@ async function updateProduct(businessId, userId, id, updates) {
     },
   });
 
+  if (!product.hasVariants && (product.costPrice !== oldValue.costPrice || product.sellingPrice !== oldValue.sellingPrice)) {
+    await alertCostAboveSelling(businessId, userId, 'edited', [{ productId: product._id, name: product.name, costPrice: product.costPrice, sellingPrice: product.sellingPrice }]);
+  }
+
   return getProduct(businessId, id);
 }
 
@@ -421,6 +453,7 @@ async function addVariant(businessId, userId, productId, data) {
   }
 
   await AuditLog.create({ businessId, userId, action: 'product.variant.create', entityType: 'ProductVariant', entityId: variant._id, newValue: variant.toObject() });
+  await alertCostAboveSelling(businessId, userId, 'created', [{ productId: product._id, name: product.name, variantName: variantLabel(variant), costPrice: variant.costPrice, sellingPrice: variant.sellingPrice }]);
   return variant;
 }
 
@@ -451,6 +484,10 @@ async function updateVariant(businessId, userId, productId, variantId, updates) 
   }
 
   await AuditLog.create({ businessId, userId, action: 'product.variant.update', entityType: 'ProductVariant', entityId: variant._id, oldValue, newValue: { sellingPrice: variant.sellingPrice, costPrice: variant.costPrice, wholesalePrice: variant.wholesalePrice, status: variant.status } });
+  if (variant.costPrice !== oldValue.costPrice || variant.sellingPrice !== oldValue.sellingPrice) {
+    const parentProduct = await Product.findOne({ _id: productId, businessId }).select('name').lean();
+    await alertCostAboveSelling(businessId, userId, 'edited', [{ productId, name: parentProduct?.name || 'Product', variantName: variantLabel(variant), costPrice: variant.costPrice, sellingPrice: variant.sellingPrice }]);
+  }
   return variant;
 }
 
@@ -559,6 +596,8 @@ async function stockLevels(businessId, ids, branchId) {
 }
 
 module.exports = {
+  alertCostAboveSelling,
+  variantLabel,
   restoreProduct,
   stockLevels,
   listProducts,

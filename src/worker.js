@@ -8,7 +8,7 @@ const fs = require('fs');
 
 const JOBS = [
   'etimsRetry', 'mpesaReconcile', 'billing', 'crmSync', 'smsQueue', 'smsAlerts',
-  'offlineWatch', 'expiryAlerts', 'lowStockAlerts', 'restaurant', 'rider', 'tv',
+  'offlineWatch', 'expiryAlerts', 'lowStockAlerts', 'productWatch', 'restaurant', 'rider', 'tv',
   'weeklyReport',
 ];
 

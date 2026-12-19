@@ -120,6 +120,16 @@ async function recordSupplierPayment(businessId, userId, { supplierId, amount, m
       await AuditLog.create([{ businessId, branchId, userId, action: 'supplier.payment', entityType: 'SupplierPayment', entityId: payment._id, newValue: { paymentNumber, supplierId, amount, invoices: done.length } }], { session });
       result = payment;
     });
+
+    // Cash = money taken from the cash box / till drawer: tell the owner / managers who paid what. Never blocks the payment.
+    if (method === 'CASH') {
+      try {
+        const actor = await require('../models/User').findById(userId).select('name role').lean();
+        await require('./notification.service').notifyCashPurchasePayment(businessId, branchId || result.branchId, result, supplier, actor || { _id: userId });
+      } catch (e) {
+        console.error('[supplier payment] cash payment notification failed:', e.message);
+      }
+    }
     return result;
   } finally { session.endSession(); }
 }
