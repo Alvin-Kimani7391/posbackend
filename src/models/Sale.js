@@ -42,7 +42,15 @@ const saleItemSchema = new Schema(
       batchId: { type: Schema.Types.ObjectId, ref: 'Batch' },
       batchNumber: String,
       expiryDate: Date,
-      quantity: Number,
+      manufacturingDate: Date,
+      unitCostCents: Number,
+      quantity: Number,           // BASE units taken from this batch
+      restoredQuantity: { type: Number, default: 0 }, // base units already put back by refunds / cancellation
+      quantityBefore: Number,     // batch balance before this sale
+      quantityAfter: Number,      // batch balance after this sale
+      productId: { type: Schema.Types.ObjectId, ref: 'Product' },
+      variantId: { type: Schema.Types.ObjectId, ref: 'ProductVariant' },
+      saleId: { type: Schema.Types.ObjectId },
     }],
     serialNumbers: [{ type: String }],
   },

@@ -30,6 +30,14 @@ const batchSchema = new Schema(
     supplierId: { type: Schema.Types.ObjectId, ref: 'Supplier' },
     purchaseId: { type: Schema.Types.ObjectId, ref: 'Purchase' },
     receivedAt: { type: Date },
+    // Flagged (never auto-repaired) when the batch and the pool's aggregate stock disagree. Needs a physical count.
+    needsReconciliation: { type: Boolean, default: false },
+    reconciliationNote: { type: String, trim: true },
+    // Traceable record of a write-off. The batch keeps its original number, expiry date and identity.
+    writeOff: {
+      _id: false, at: Date, by: { type: Schema.Types.ObjectId, ref: 'User' }, quantity: Number,
+      type: { type: String, enum: ['EXPIRED', 'DAMAGE', 'LOST'] }, reason: String,
+    },
     parentBatchId: { type: Schema.Types.ObjectId, ref: 'Batch' }, // set on return-to-quarantine batches
   },
   { timestamps: true }

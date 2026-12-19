@@ -81,6 +81,9 @@ const ingestStockAdjust = ({ business, device, claims, event }) => ingest({
   apply: (user, session) => inventoryService.adjustStock(business._id, device.branchId, user._id, {
     productId: event.productId, variantId: event.variantId, quantity: event.quantity, type: event.adjustType,
     reason: `${event.reason} (offline, ${tag(device)})`, location: 'RETAIL', session,
+    // batch-tracked products: the batch chosen at the till. If it cannot take the change the event is rejected for review, never moved to another batch.
+    batchId: event.batchId, batchNumber: event.batchNumber, expiryDate: event.expiryDate, manufacturingDate: event.manufacturingDate,
+    costPrice: event.costPriceCents, unbatched: event.unbatched,
   }),
 });
 

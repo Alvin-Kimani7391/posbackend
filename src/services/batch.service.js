@@ -269,28 +269,96 @@ async function releaseBatch(businessId, userId, id, { reason }) {
   });
 }
 
-/** Write off the remaining quantity (expired, damaged, destroyed). Works on active or held batches. */
+/**
+ * Does the pool's aggregate stock cover the active batches? (location pool = BranchInventory / WarehouseInventory rows of
+ * this branch, product and variant.) Returns { onHand, batched, ok }. ok=false means batch quantities claim more than the
+ * pool holds, so an operation on ONE batch cannot be trusted and must be blocked and flagged - never "fixed" from another batch.
+ */
+async function checkPoolCoversBatches(batch, session) {
+  const loc = locOf(batch);
+  const rows = await inventoryModel(loc).find({ businessId: batch.businessId, branchId: batch.branchId, productId: batch.productId, variantId: batch.variantId || null }).session(session).lean();
+  const onHand = round3(rows.reduce((s, r) => s + (r.quantity || 0), 0));
+  const agg = await Batch.aggregate([
+    { $match: { businessId: batch.businessId, branchId: batch.branchId, productId: batch.productId, variantId: batch.variantId || null, location: locQuery(loc), status: 'active' } },
+    { $group: { _id: null, q: { $sum: '$quantity' } } },
+  ]).session(session);
+  const batched = round3(agg[0]?.q || 0);
+  return { onHand, batched, ok: onHand + 1e-9 >= batched };
+}
+
+/** Marks a batch for reconciliation. Runs OUTSIDE the failed transaction so the flag survives the rollback. Changes no quantity. */
+async function flagBatchDiscrepancy(batchId, note) {
+  await Batch.updateOne({ _id: batchId }, { $set: { needsReconciliation: true, reconciliationNote: note } });
+}
+
+/**
+ * Write off ONE batch's verified remaining quantity (expired, damaged, lost). Batch-specific and atomic:
+ *  - zero-stock / already closed batches are rejected (no write-off, never reactivated);
+ *  - an ACTIVE batch is only written off if the pool's aggregate stock covers the batches; otherwise it is rejected and
+ *    the batch is flagged needsReconciliation (nothing is deducted from any other batch);
+ *  - the batch claim (conditional update on status + exact quantity) and the aggregate deduction (no negative bypass) commit
+ *    in one transaction, so a repeated or concurrent request finds the batch already closed and cannot deduct twice.
+ */
 async function disposeBatch(businessId, userId, id, { reason, type = 'EXPIRED' }) {
   if (!reason || !String(reason).trim()) throw ApiError.badRequest('A reason is required', 'REASON_REQUIRED');
   if (!['EXPIRED', 'DAMAGE', 'LOST'].includes(type)) throw ApiError.badRequest('Invalid disposal type', 'INVALID_TYPE');
-  return inTx(async (session) => {
-    const batch = await loadBatch(businessId, id, session);
-    if (batch.status === 'depleted' || batch.status === 'expired') throw ApiError.conflict(`Batch is already ${batch.status}`, 'INVALID_BATCH_STATE');
-    const qty = batch.quantity;
-    // Only ACTIVE batches are inside BranchInventory; held batches were already moved out.
-    if (qty > 0 && batch.status === 'active') {
-      await applyStockChange({
-        businessId, branchId: batch.branchId, productId: batch.productId, variantId: batch.variantId || null,
-        quantityDelta: -qty, type, referenceType: 'Batch', referenceId: batch._id,
-        reason: `Dispose batch ${batch.batchNumber}: ${reason}`, performedBy: userId, session, allowNegative: true, location: locOf(batch),
-      });
-    }
-    batch.quantity = 0; batch.status = type === 'EXPIRED' ? 'expired' : 'depleted';
-    batch.statusReason = reason; batch.statusChangedAt = new Date(); batch.statusChangedBy = userId;
-    await batch.save({ session });
-    await AuditLog.create([{ businessId, branchId: batch.branchId, userId, action: 'batch.dispose', entityType: 'Batch', entityId: batch._id, newValue: { reason, type, quantity: qty } }], { session });
-    return batch;
+  try {
+    return await inTx(async (session) => {
+      const cur = await loadBatch(businessId, id, session);
+      if (cur.status === 'depleted' || cur.status === 'expired') throw ApiError.conflict(`Batch ${cur.batchNumber} is already ${cur.status}: nothing left to write off`, 'ALREADY_WRITTEN_OFF');
+      if (!(cur.quantity > 0)) throw ApiError.conflict(`Batch ${cur.batchNumber} has no stock left: there is nothing to write off`, 'BATCH_EMPTY');
+      if (type === 'EXPIRED' && !isExpired(cur)) throw ApiError.badRequest(`Batch ${cur.batchNumber} has not expired yet. Use Damaged or Lost instead.`, 'BATCH_NOT_EXPIRED');
+      if (cur.status === 'active') {
+        const chk = await checkPoolCoversBatches(cur, session);
+        if (!chk.ok) throw ApiError.conflict(`Batch ${cur.batchNumber}: batches hold ${chk.batched} but stock shows ${chk.onHand}. Write-off blocked: this needs a physical count and reconciliation.`, 'BATCH_AGGREGATE_MISMATCH', [{ onHand: chk.onHand, batched: chk.batched }]);
+      }
+      const qty = cur.quantity;
+      // Atomic claim of exactly the quantity just verified: a concurrent / repeated request no longer matches.
+      const claimed = await Batch.findOneAndUpdate(
+        { _id: cur._id, businessId, status: { $in: ['active', 'quarantined', 'recalled'] }, quantity: qty },
+        { $set: { quantity: 0, status: type === 'EXPIRED' ? 'expired' : 'depleted', statusReason: reason, statusChangedAt: new Date(), statusChangedBy: userId, writeOff: { at: new Date(), by: userId, quantity: qty, type, reason } } },
+        { new: false, session }
+      );
+      if (!claimed) throw ApiError.conflict(`Batch ${cur.batchNumber} changed or was already written off`, 'ALREADY_WRITTEN_OFF');
+      // Only ACTIVE batches are inside the pool's inventory; held batches were already moved out. No negative-stock bypass.
+      if (cur.status === 'active') {
+        await applyStockChange({
+          businessId, branchId: cur.branchId, productId: cur.productId, variantId: cur.variantId || null,
+          quantityDelta: -qty, type, referenceType: 'Batch', referenceId: cur._id,
+          reason: `Write-off batch ${cur.batchNumber}: ${reason}`, performedBy: userId, session, location: locOf(cur),
+        });
+      }
+      await AuditLog.create([{ businessId, branchId: cur.branchId, userId, action: 'batch.dispose', entityType: 'Batch', entityId: cur._id, newValue: { reason, type, quantity: qty, batchNumber: cur.batchNumber } }], { session });
+      return Batch.findById(cur._id).session(session);
+    });
+  } catch (err) {
+    if (err && err.code === 'BATCH_AGGREGATE_MISMATCH') await flagBatchDiscrepancy(id, err.message);
+    throw err;
+  }
+}
+
+/**
+ * Inventory product view: every batch of one product with stock left (quantity > 0) - number, received qty, remaining qty,
+ * expiry, status - plus totals that reconcile against the aggregate. Mismatch is flagged, never hidden.
+ */
+async function listProductBatches(businessId, { branchId, productId, variantId = null, location = 'RETAIL' }) {
+  const filter = { businessId, branchId, productId, variantId: variantId || null, location: locQuery(location), quantity: { $gt: 0 } };
+  const rows = await Batch.find(filter).sort({ receivedAt: 1, createdAt: 1 }).lean();
+  const inv = await inventoryModel(location).find({ businessId, branchId, productId, variantId: variantId || null }).select('quantity').lean();
+  const onHand = round3(inv.reduce((s, r) => s + (r.quantity || 0), 0));
+  const today = startOfToday().getTime();
+  const batches = rows.map((b) => {
+    const expired = isExpired(b);
+    return {
+      _id: b._id, batchNumber: b.batchNumber, quantity: b.quantity, receivedQuantity: b.receivedQuantity ?? null,
+      expiryDate: b.expiryDate || null, daysLeft: b.expiryDate ? Math.round((new Date(b.expiryDate).getTime() - today) / 86400000) : null,
+      status: b.status, expired, sellable: b.status === 'active' && !expired, needsReconciliation: !!b.needsReconciliation, reconciliationNote: b.reconciliationNote,
+      statusLabel: b.needsReconciliation ? 'Needs reconciliation' : expired && b.status === 'active' ? 'Expired' : b.status,
+    };
   });
+  const batched = round3(rows.filter((b) => b.status === 'active').reduce((s, b) => s + b.quantity, 0));
+  const unbatched = round3(onHand - batched);
+  return { batches, totals: { onHand, batched, unbatched: Math.max(0, unbatched), discrepancy: unbatched < 0 ? unbatched : 0, mismatch: unbatched < 0 } };
 }
 
 /**
@@ -608,5 +676,5 @@ module.exports = {
   startOfToday, isExpired, eligibleFilter,
   allocateForSale, restoreAllocations, receiveIntoBatch, quarantineReturn, moveBetweenLocations, locQuery, locOf,
   quarantineBatch, releaseBatch, disposeBatch, recallByBatchNumber, tracedSales,
-  listBatches, listExpiring,
+  listBatches, listExpiring, listProductBatches, checkPoolCoversBatches, flagBatchDiscrepancy,
 };

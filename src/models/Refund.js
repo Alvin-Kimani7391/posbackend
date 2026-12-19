@@ -30,6 +30,7 @@ const refundSchema = new Schema(
     reason: { type: String, required: true, trim: true },
     paymentMethod: { type: String, enum: ['CASH', 'MPESA', 'MOBILE_MONEY', 'CARD', 'BANK', 'OTHER'], required: true }, // how the money is being given back
 
+    stockReview: [{ _id: false, code: String, message: String, batchId: Schema.Types.ObjectId, quantity: Number }], // units NOT restocked automatically: need a person's decision
     status: { type: String, enum: ['REQUESTED', 'APPROVED', 'REJECTED', 'COMPLETED'], default: 'REQUESTED' },
     requestedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     approvedBy: { type: Schema.Types.ObjectId, ref: 'User' },

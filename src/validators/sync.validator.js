@@ -112,6 +112,13 @@ const stockAdjustSchema = z.object({
   quantity: z.number().positive().max(10000000),
   adjustType: z.enum(['ADJUSTMENT_IN', 'ADJUSTMENT_OUT', 'DAMAGE', 'EXPIRED', 'LOST']),
   reason: z.string().trim().min(1).max(200),
+  // batch-tracked products: the batch the cashier chose (removals: batchId; additions: batchId or batchNumber + expiry)
+  batchId: objectId.optional(),
+  batchNumber: z.string().trim().min(1).max(64).optional(),
+  expiryDate: z.coerce.date().optional(),
+  manufacturingDate: z.coerce.date().optional(),
+  costPriceCents: z.number().int().nonnegative().optional(),
+  unbatched: z.boolean().optional(),
 });
 
 // Each event is validated INDIVIDUALLY in the service so one malformed sale never blocks the batch.

@@ -35,6 +35,20 @@ const adjustStockSchema = z.object({
   reason: z.string().trim().min(1),
   unitId: objectId.optional(), // quantity is in this unit (default: the base unit)
   location: z.enum(['RETAIL', 'WAREHOUSE']).default('RETAIL'),
+  // Batch-tracked products (enforced in the service, which knows the product): name ONE batch.
+  batchId: objectId.optional(), // existing batch to add to / remove from
+  batchNumber: z.string().trim().min(1).max(64).optional(), // additions only: add to (or create) the batch with this number
+  expiryDate: z.coerce.date().optional(), // additions with batchNumber: required when the product tracks expiry
+  manufacturingDate: z.coerce.date().optional(),
+  costPrice: z.coerce.number().nonnegative().transform(toCents).optional(),
+  clientRequestId: z.string().trim().min(8).max(64).optional(), // idempotency key: a repeated submission is applied once
+  unbatched: z.preprocess((v) => (v === 'false' ? false : v === 'true' ? true : v), z.boolean()).optional(), // removals only: take stock that has no batch
+}).superRefine((d, ctx) => {
+  const out = ['ADJUSTMENT_OUT', 'DAMAGE', 'EXPIRED', 'LOST'].includes(d.type);
+  if (d.batchId && d.batchNumber) ctx.addIssue({ code: 'custom', path: ['batchNumber'], message: 'Choose an existing batch or enter new batch details, not both' });
+  if (d.unbatched && (d.batchId || d.batchNumber)) ctx.addIssue({ code: 'custom', path: ['unbatched'], message: 'Choose a batch or "no batch", not both' });
+  if (out && (d.batchNumber || d.expiryDate || d.manufacturingDate)) ctx.addIssue({ code: 'custom', path: ['batchId'], message: 'To remove stock, select the existing batch (batchId)' });
+  if (!out && d.unbatched) ctx.addIssue({ code: 'custom', path: ['unbatched'], message: 'Stock cannot be added without batch details' });
 });
 
 const receiveStockSchema = z.object({

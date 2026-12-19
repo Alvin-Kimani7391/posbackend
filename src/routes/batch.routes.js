@@ -13,6 +13,8 @@ router.get('/alert-settings', requirePermission('batches.view'), controller.getA
 router.put('/alert-settings', requirePermission('batches.manage'), validate({ body: v.alertSettingsBody }), controller.updateAlertSettings);
 router.post('/alerts/run', requirePermission('batches.manage'), controller.runAlertsNow);
 router.get('/unbatched', requirePermission('batches.view'), validate({ query: v.unbatchedQuery }), controller.unbatched);
+router.get('/product', requirePermission('batches.view'), validate({ query: v.productBatchesQuery }), controller.productBatches);
+router.get('/reconcile', requirePermission('batches.manage'), controller.reconcile);
 router.get('/:id/sales', requirePermission('batches.view'), validate({ params: v.idParamSchema }), controller.trace);
 
 router.post('/backfill', requirePermission('batches.manage'), validate({ body: v.backfillBody }), controller.backfill);

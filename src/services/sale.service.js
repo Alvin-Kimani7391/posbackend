@@ -632,11 +632,14 @@ async function cancelSale(businessId, userId, id, reason) {
       if (sale.source === 'GARAGE') throw ApiError.conflict('This is a garage invoice. Parts were used on the job, so it cannot be cancelled here. Refund the customer from the job card instead.', 'GARAGE_SALE');
       if (sale.source === 'REPAIR') throw ApiError.conflict('This is a repair invoice. Parts were used on the job, so it cannot be cancelled here. Refund the customer from the repair job instead.', 'REPAIR_SALE');
 
+      if (sale.items.some((i) => (i.refundedQuantity || 0) > 0)) throw ApiError.conflict('Part of this sale was already refunded, so it cannot be cancelled. Refund the remaining items instead.', 'SALE_HAS_REFUNDS');
+      if (await require('../models/Refund').exists({ businessId, saleId: sale._id, status: { $in: ['REQUESTED', 'APPROVED'] } }).session(session)) throw ApiError.conflict('A refund is pending on this sale. Decide it first.', 'REFUND_PENDING');
       const tgt = await saleStockTarget(businessId, sale, session);
       for (const item of sale.items) {
         const baseQty = item.baseQuantity || item.quantity;
         const product = await Product.findOne({ _id: item.productId, businessId }).session(session);
-        if (product?.trackInventory) {
+        const batchedItem = !!(product?.trackBatch || item.batchId || item.batchAllocations?.length);
+        if (product?.trackInventory && !batchedItem) {
           await applyStockChange({
             businessId, branchId: tgt.branchId, location: tgt.location, warehouseId: tgt.warehouseId, productId: item.productId, variantId: item.variantId || null,
             quantityDelta: baseQty, type: 'RETURN', referenceType: 'Sale', referenceId: sale._id,
@@ -647,15 +650,18 @@ async function cancelSale(businessId, userId, id, reason) {
           // Only units still sold on this sale go back (a unit already returned/replaced is left alone).
           await serialService.releaseFromSale({ businessId, saleId: sale._id, serials: item.serialNumbers, userId, session });
         }
-        if (item.batchId || item.batchAllocations?.length) {
-          const notSellable = await batchService.restoreAllocations(businessId, item, session);
-          // Units that went back into a held/expired batch must not count as sellable stock.
-          if (notSellable > 0 && product?.trackInventory) {
+        if (batchedItem) {
+          // Stage 5: exact saved batches only; aggregate rises by what really went back to a sellable batch.
+          const r = await require('./batch-restore.service').restoreSaleItem({ businessId, saleItem: item, baseQty, session });
+          if (r.restoredSellable > 0 && product?.trackInventory) {
             await applyStockChange({
               businessId, branchId: tgt.branchId, location: tgt.location, warehouseId: tgt.warehouseId, productId: item.productId, variantId: item.variantId || null,
-              quantityDelta: -notSellable, type: 'ADJUSTMENT_OUT', referenceType: 'Sale', referenceId: sale._id,
-              reason: `Sale ${sale.receiptNumber} cancelled: units returned to a held or expired batch`, performedBy: userId, session, allowNegative: true,
+              quantityDelta: r.restoredSellable, type: 'RETURN', referenceType: 'Sale', referenceId: sale._id,
+              reason: `Sale ${sale.receiptNumber} cancelled`, performedBy: userId, session,
             });
+          }
+          if (r.blocked.length || r.unallocated > 0) {
+            await AuditLog.create([{ businessId, branchId: sale.branchId, userId, action: 'sale.cancel_stock_review', entityType: 'Sale', entityId: sale._id, newValue: { item: item.nameSnapshot, blocked: r.blocked, unallocated: r.unallocated } }], { session });
           }
         }
       }

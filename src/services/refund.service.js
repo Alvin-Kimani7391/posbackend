@@ -157,8 +157,10 @@ async function completeRefund(businessId, userId, refundId) {
       const refund = await Refund.findOne({ _id: refundId, businessId }).session(session);
       if (!refund) throw ApiError.notFound('Refund not found');
 
+      if (!['REQUESTED', 'APPROVED'].includes(refund.status)) throw ApiError.conflict(`This refund is already ${refund.status.toLowerCase()}`, 'REFUND_ALREADY_PROCESSED');
       const sale = await Sale.findOne({ _id: refund.saleId, businessId }).session(session);
       if (!sale) throw ApiError.notFound('Original sale not found');
+      if (sale.saleStatus !== 'COMPLETED') throw ApiError.conflict('Only a completed sale can be refunded (it may have been cancelled)', 'INVALID_SALE_STATE');
 
 
 
@@ -187,7 +189,7 @@ async function completeRefund(businessId, userId, refundId) {
             businessId, saleId: sale._id, serials: rItem.serialNumbers || [], userId, refundId: refund._id, damaged: disposition === 'DISPOSE', session,
           });
         } else if (disposition === 'RESTOCK') {
-          if (product?.trackInventory) {
+          if (product?.trackInventory && !batched) {
             await applyStockChange({
               businessId, branchId: tgt.branchId, location: tgt.location, warehouseId: tgt.warehouseId, productId: rItem.productId, variantId: rItem.variantId || null,
               quantityDelta: baseQty, type: 'REFUND', referenceType: 'Refund', referenceId: refund._id,
@@ -195,14 +197,18 @@ async function completeRefund(businessId, userId, refundId) {
             });
           }
           if (batched) {
-            const notSellable = await batchService.restoreAllocations(businessId, saleItem, session, baseQty);
-            if (notSellable > 0 && product?.trackInventory) {
+            // Exact original batches from the sale's saved allocations; aggregate rises only by what really went back to a sellable batch.
+            const r = await require('./batch-restore.service').restoreSaleItem({ businessId, saleItem, baseQty, session });
+            if (r.restoredSellable > 0 && product?.trackInventory) {
               await applyStockChange({
                 businessId, branchId: tgt.branchId, location: tgt.location, warehouseId: tgt.warehouseId, productId: rItem.productId, variantId: rItem.variantId || null,
-                quantityDelta: -notSellable, type: 'ADJUSTMENT_OUT', referenceType: 'Refund', referenceId: refund._id,
-                reason: `Refund ${refund.refundNumber}: units belong to a held or expired batch`, performedBy: userId, session, allowNegative: true,
+                quantityDelta: r.restoredSellable, type: 'REFUND', referenceType: 'Refund', referenceId: refund._id,
+                reason: `Refund ${refund.refundNumber}`, performedBy: userId, session,
               });
             }
+            for (const bl of r.blocked) refund.stockReview.push({ code: 'BATCH_NOT_RESTORABLE', message: `${saleItem.nameSnapshot}: ${bl.quantity} unit(s) not restocked, ${bl.reason} (batch ${bl.batchNumber})`, batchId: bl.batchId, quantity: bl.quantity });
+            if (r.unallocated > 0) refund.stockReview.push({ code: 'NO_BATCH_ALLOCATION', message: `${saleItem.nameSnapshot}: ${r.unallocated} unit(s) not restocked, the sale has no saved batch allocation for them. Verify physically.`, quantity: r.unallocated });
+            if (r.blocked.length || r.unallocated > 0) await AuditLog.create([{ businessId, branchId: refund.branchId, userId, action: 'refund.stock_review', entityType: 'Refund', entityId: refund._id, newValue: { blocked: r.blocked, unallocated: r.unallocated } }], { session });
           }
         } else if (disposition === 'QUARANTINE') {
           // Not sellable: no BranchInventory change. Units are held in a quarantined return batch until inspected.
