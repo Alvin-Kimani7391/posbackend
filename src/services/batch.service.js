@@ -351,6 +351,7 @@ async function listProductBatches(businessId, { branchId, productId, variantId =
     const expired = isExpired(b);
     return {
       _id: b._id, batchNumber: b.batchNumber, quantity: b.quantity, receivedQuantity: b.receivedQuantity ?? null,
+      receivedAt: b.receivedAt || b.createdAt || null, // older batches have no receivedAt: fall back to when the batch record was created
       expiryDate: b.expiryDate || null, daysLeft: b.expiryDate ? Math.round((new Date(b.expiryDate).getTime() - today) / 86400000) : null,
       status: b.status, expired, sellable: b.status === 'active' && !expired, needsReconciliation: !!b.needsReconciliation, reconciliationNote: b.reconciliationNote,
       statusLabel: b.needsReconciliation ? 'Needs reconciliation' : expired && b.status === 'active' ? 'Expired' : b.status,
