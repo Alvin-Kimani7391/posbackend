@@ -24,6 +24,24 @@ function effectiveWholesalePrice(product, variant) {
 }
 
 /**
+ * MOQ BUNDLE PRICING (optional, product-level): moqTotal = price of ONE full MOQ (cents), afterMoqPrice = price of each unit
+ * beyond a full MOQ (cents, optional). Quantity Q is priced as  floor(Q/moq) x moqTotal  +  remainder x extra,  where extra is
+ * afterMoqPrice, or (when not set) moqTotal / moq. So 10 units = 400, 20 = 800, 30 = 1200, 13 = 400 + 3 x extra.
+ * Below the MOQ the normal retail price applies. A variant with its own wholesalePrice keeps the flat per-unit rule.
+ */
+function bundleConfig(product, variant) {
+  if (variant && pos(variant.wholesalePrice)) return null;
+  if (!product || !pos(product.moqTotal) || !pos(product.moq)) return null;
+  return { moq: product.moq, total: product.moqTotal, extra: pos(product.afterMoqPrice) ? product.afterMoqPrice : product.moqTotal / product.moq };
+}
+/** Exact total (whole cents) for quantity q under a bundle config. */
+function moqBundleTotal(cfg, q) {
+  const n = Math.floor(q / cfg.moq + 1e-9);
+  const rem = Math.max(0, Math.round((q - n * cfg.moq) * 1000) / 1000);
+  return Math.round(n * cfg.total + rem * cfg.extra);
+}
+
+/**
  * @returns {{unitPrice:number, priceType:string, retailPrice:number, wholesalePrice:number|null, moq:number|null}}
  * wholesalePrice is the price that WOULD apply once the MOQ is reached (null when wholesale is not usable here).
  */
@@ -37,7 +55,18 @@ function resolveUnitPrice({ product, variant = null, wholesaleFeatureOn = false,
 
   base.wholesalePrice = wp;
   base.moq = product.moq;
-  if ((Number(productQuantity) || 0) >= product.moq) {
+  const qty = Number(productQuantity) || 0;
+  if (qty >= product.moq) {
+    const cfg = bundleConfig(product, variant);
+    if (cfg) {
+      // unitPrice is the exact average (may carry fractions of a cent) so unitPrice x quantity rounds to the exact bundle total.
+      const eff = moqBundleTotal(cfg, qty) / qty;
+      if (eff < retailPrice) {
+        base.unitPrice = eff; base.unitPriceInt = Math.ceil(eff - 1e-9); base.bundle = true;
+        base.priceType = PRICE_TYPES.WHOLESALE;
+      }
+      return base;
+    }
     base.unitPrice = wp;
     base.priceType = PRICE_TYPES.WHOLESALE;
   }
@@ -58,9 +87,17 @@ function sumQuantityByProduct(items) {
  * Validates a wholesale set-up. Returns [{ path:[...], message }] (empty = fine). Nothing is checked unless
  * wholesaleEnabled. Variants need { sellingPrice, wholesalePrice? }.
  */
-function wholesaleConfigIssues({ wholesaleEnabled, moq, wholesalePrice, sellingPrice, hasVariants = false, variants = [] }) {
+function wholesaleConfigIssues({ wholesaleEnabled, moq, wholesalePrice, moqTotal, afterMoqPrice, sellingPrice, hasVariants = false, variants = [] }) {
   const issues = [];
   if (!wholesaleEnabled) return issues;
+  // the MOQ total gives the per-unit wholesale price (rounded to a cent) when no per-unit price is stored
+  if (!pos(wholesalePrice) && pos(moqTotal) && pos(moq)) wholesalePrice = Math.round(moqTotal / moq);
+  if (pos(moqTotal) && pos(moq) && sellingPrice !== undefined && moqTotal / moq >= sellingPrice) {
+    issues.push({ path: ['moqTotal'], message: 'The MOQ price per unit must be lower than the retail selling price' });
+  }
+  if (pos(afterMoqPrice) && sellingPrice !== undefined && afterMoqPrice >= sellingPrice) {
+    issues.push({ path: ['afterMoqPrice'], message: 'The price for units above the MOQ must be lower than the retail selling price' });
+  }
 
   if (!pos(moq)) issues.push({ path: ['moq'], message: 'MOQ is required and must be greater than 0 when wholesale is enabled' });
 
@@ -121,4 +158,4 @@ function wholesaleFirstIssues({ retailEnabled = true, wholesalePrice, sellingPri
   return issues;
 }
 
-module.exports = { PRICE_TYPES, effectiveWholesalePrice, resolveUnitPrice, sumQuantityByProduct, wholesaleConfigIssues, wholesaleFirstIssues };
+module.exports = { PRICE_TYPES, bundleConfig, moqBundleTotal, effectiveWholesalePrice, resolveUnitPrice, sumQuantityByProduct, wholesaleConfigIssues, wholesaleFirstIssues };

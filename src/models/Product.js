@@ -54,6 +54,8 @@ const productSchema = new Schema(
     // wholesaleEnabled=false (default) keeps the product retail-only; any old wholesalePrice stays dormant.
     wholesalePrice: { type: Number, min: 0 },
     wholesaleEnabled: { type: Boolean, default: false },
+    moqTotal: { type: Number, min: 0 }, // cents: price of ONE full MOQ (10 units for 400). 20 units = 2 x this. See utils/wholesale.js
+    afterMoqPrice: { type: Number, min: 0 }, // cents: price per unit ABOVE a full MOQ (optional; empty = moqTotal / moq)
     moq: { type: Number, min: 0 }, // minimum order quantity, in this product's unit (fractional allowed)
 
     // Standing discount PER UNIT (integer cents). The POS pre-fills a sale
@@ -109,7 +111,7 @@ productSchema.index({ businessId: 1, status: 1 });
 productSchema.pre('validate', function enforceWholesaleConfig(next) {
   if (!this.wholesaleEnabled) return next();
   if (!(this.moq > 0)) return next(new Error('MOQ is required when wholesale is enabled'));
-  if (!this.hasVariants && !(this.wholesalePrice > 0)) return next(new Error('Wholesale price is required when wholesale is enabled'));
+  if (!this.hasVariants && !(this.wholesalePrice > 0) && !(this.moqTotal > 0)) return next(new Error('Wholesale price is required when wholesale is enabled'));
   return next();
 });
 
@@ -128,12 +130,9 @@ productSchema.pre('save', async function releaseBarcodesFromArchived() {
   if (codes.length && this.status !== 'archived') await releaseArchivedBarcodes(this.businessId, codes, this.$session && this.$session());
 });
 
-moneyFields(productSchema, ['costPrice', 'sellingPrice', 'wholesalePrice', 'defaultDiscount'], { units: ['wholesalePrice', 'retailPrice'] });
+moneyFields(productSchema, ['costPrice', 'sellingPrice', 'wholesalePrice', 'moqTotal', 'afterMoqPrice', 'defaultDiscount'], { units: ['wholesalePrice', 'retailPrice'] });
 
 module.exports = model('Product', productSchema);
 module.exports.PRODUCT_TYPES = PRODUCT_TYPES;
 module.exports.UNITS = UNITS;
 module.exports.PRICING_MODES = PRICING_MODES;
-
-
-

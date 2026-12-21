@@ -225,7 +225,7 @@ async function ingestOfflineSale(ctx) {
     } else {
       resolved = resolveUnitPrice({ product, variant, wholesaleFeatureOn, productQuantity: qtyByProduct.get(it.productId) });
     }
-    const currentPrice = resolved.unitPrice; // retail, or wholesale when the sale's quantity reaches the MOQ
+    const currentPrice = resolved.unitPriceInt !== undefined ? resolved.unitPriceInt : resolved.unitPrice; // retail, or wholesale when the sale's quantity reaches the MOQ (MOQ bundle: the till charges the rounded-up unit price + the cents difference as a discount)
     if (it.unitPriceCents !== currentPrice) {
       if (lastChange > soldAtMs) {
         flags.push(flag('PRICE_CHANGED_SINCE', 'INFO', `${product.name}: sold at ${it.unitPriceCents}c, catalog now ${currentPrice}c`));
@@ -238,7 +238,7 @@ async function ingestOfflineSale(ctx) {
     }
     // Tills cannot override prices: a line is WHOLESALE only when the till charged exactly the wholesale price.
     const priceType = channel === 'WHOLESALE' ? PRICE_TYPES.WHOLESALE
-      : (resolved.wholesalePrice !== null && it.unitPriceCents === resolved.wholesalePrice && it.unitPriceCents !== resolved.retailPrice ? PRICE_TYPES.WHOLESALE : PRICE_TYPES.RETAIL);
+      : ((resolved.wholesalePrice !== null && it.unitPriceCents === resolved.wholesalePrice && it.unitPriceCents !== resolved.retailPrice) || (resolved.bundle && it.unitPriceCents === resolved.unitPriceInt) ? PRICE_TYPES.WHOLESALE : PRICE_TYPES.RETAIL);
     const catalogTax = product.taxRate || 0;
     if (it.taxRate !== catalogTax) {
       flags.push(
@@ -257,7 +257,9 @@ async function ingestOfflineSale(ctx) {
     }
 
     const preset = Math.min(Math.max(Math.round((product.defaultDiscount || 0) * unit.factor * it.quantity), activePromosAtSale.length ? promoSvc.bestFor(activePromosAtSale, product, it.unitPriceCents, it.quantity) : 0), computed.grossLineTotal);
-    const manual = it.discountCents - preset;
+    // MOQ bundle: the few cents between (rounded-up unit price x qty) and the exact bundle total ride in the discount; not a cashier discount
+    const bundleAdj = resolved.bundle && it.unitPriceCents === resolved.unitPriceInt ? Math.max(0, Math.round(it.unitPriceCents * it.quantity) - Math.round(resolved.unitPrice * it.quantity)) : 0;
+    const manual = it.discountCents - preset - bundleAdj;
     if (manual > 1 && maxDiscountPercent < 100) {
       const maxAllowed = Math.round((computed.grossLineTotal * maxDiscountPercent) / 100);
       if (manual > maxAllowed) flags.push(flag('DISCOUNT_OVER_LIMIT', 'HIGH', `${product.name}: discount ${manual}c is above the ${maxDiscountPercent}% offline limit`));

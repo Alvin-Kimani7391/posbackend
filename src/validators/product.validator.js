@@ -14,6 +14,11 @@ const optionalWholesalePrice = z
   .preprocess((v) => (v === '' ? null : v), z.coerce.number().nonnegative('Must be zero or greater'))
   .transform((n) => { const c = toCents(n); return c > 0 ? c : null; })
   .optional();
+// MOQ bundle pricing: same rules ('' / 0 / null = not set).
+const optionalCents = z
+  .preprocess((v) => (v === '' ? null : v), z.coerce.number().nonnegative('Must be zero or greater'))
+  .transform((n) => { const c = toCents(n); return c > 0 ? c : null; })
+  .optional();
 const optionalMoq = z
   .preprocess((v) => (v === '' ? null : v), z.coerce.number().nonnegative('Must be zero or greater').max(1000000, 'MOQ is too large'))
   .transform((n) => (n > 0 ? n : null))
@@ -69,6 +74,8 @@ const productBase = z.object({
   wholesaleEnabled: strictBoolean.optional(),
   moq: optionalMoq,
   wholesalePrice: optionalWholesalePrice,
+  moqTotal: optionalCents, // price of one full MOQ
+  afterMoqPrice: optionalCents, // price per unit above a full MOQ (optional)
   // Standing per-unit discount, auto-applied at the till. 0 = none.
   defaultDiscount: moneyInput.optional().default(0),
   taxRate: z.coerce.number().min(0).max(100).optional(),
@@ -103,7 +110,7 @@ const createProductSchema = productBase.superRefine((data, ctx) => {
   }
 
   for (const issue of wholesaleConfigIssues({
-    wholesaleEnabled: data.wholesaleEnabled, moq: data.moq, wholesalePrice: data.wholesalePrice,
+    wholesaleEnabled: data.wholesaleEnabled, moq: data.moq, wholesalePrice: data.wholesalePrice, moqTotal: data.moqTotal, afterMoqPrice: data.afterMoqPrice,
     sellingPrice: data.sellingPrice, hasVariants, variants: data.variants || [],
   })) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: issue.path, message: issue.message });
@@ -151,5 +158,3 @@ module.exports = {
   addVariantSchema,
   updateVariantSchema,
 };
-
-
