@@ -75,8 +75,8 @@ async function getSalesReport(businessId, { branchId, cashierId, from, to }) {
   // so `match` (already-cast ObjectIds from saleMatch) works here regardless.
   const saleIds = await Sale.find(match).distinct('_id');
   const paymentBreakdownRaw = await Payment.aggregate([
-    { $match: { businessId: toObjectId(businessId), saleId: { $in: saleIds }, status: 'SUCCESS' } },
-    { $group: { _id: '$method', total: { $sum: '$amount' } } },
+    { $match: { businessId: toObjectId(businessId), saleId: { $in: saleIds }, $or: [{ status: 'SUCCESS' }, { status: 'REFUNDED', refundId: { $ne: null } }] } },
+    { $group: { _id: '$method', total: { $sum: { $cond: [{ $eq: ['$status', 'REFUNDED'] }, { $multiply: ['$amount', -1] }, '$amount'] } } } },
   ]);
 
   const refundAgg = await Refund.aggregate([
@@ -430,8 +430,8 @@ async function getMyDashboard(businessId, userId, { branchId, from, to } = {}, {
   // above read zero.
   const saleIds = await Sale.find(match).distinct('_id');
   const paymentBreakdownRaw = await Payment.aggregate([
-    { $match: { businessId: toObjectId(businessId), saleId: { $in: saleIds }, status: 'SUCCESS' } },
-    { $group: { _id: '$method', total: { $sum: '$amount' } } },
+    { $match: { businessId: toObjectId(businessId), saleId: { $in: saleIds }, $or: [{ status: 'SUCCESS' }, { status: 'REFUNDED', refundId: { $ne: null } }] } },
+    { $group: { _id: '$method', total: { $sum: { $cond: [{ $eq: ['$status', 'REFUNDED'] }, { $multiply: ['$amount', -1] }, '$amount'] } } } },
   ]);
 
   const topProductsRaw = await Sale.aggregate([

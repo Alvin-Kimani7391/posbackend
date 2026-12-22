@@ -176,10 +176,17 @@ async function receiveIntoBatch({
   if (expiry && expiry < startOfToday() && !allowExpired) throw ApiError.badRequest(`${product.name}: batch ${batchNumber} is already expired and cannot be received into stock`, 'EXPIRED_ON_RECEIPT');
   if (mfg && expiry && mfg > expiry) throw ApiError.badRequest(`${product.name}: manufacturing date is after expiry`, 'INVALID_BATCH_DATES');
 
+  // Older batches have no receivedQuantity yet: fill it in before adding to it.
+  const old = await Batch.findOne({ businessId, branchId, productId: product._id, batchNumber, location: locQuery(location) }).session(session || null).lean();
+  if (old && old.receivedQuantity == null) {
+    const est = await estimateReceived(businessId, [old], session);
+    await Batch.updateOne({ _id: old._id }, { $set: { receivedQuantity: est.get(String(old._id)) } }, { session });
+  }
+
   const batch = await Batch.findOneAndUpdate(
     { businessId, branchId, productId: product._id, batchNumber, location: locQuery(location) },
     {
-      $inc: { quantity },
+      $inc: { quantity, receivedQuantity: quantity },
       $setOnInsert: {
         location: location === 'WAREHOUSE' ? 'WAREHOUSE' : 'RETAIL',
         variantId: variantId || null, costPrice: costPrice ?? product.costPrice ?? 0,
@@ -337,6 +344,20 @@ async function disposeBatch(businessId, userId, id, { reason, type = 'EXPIRED' }
   }
 }
 
+/** For batches saved before receivedQuantity existed: remaining + net units sold from it + written off. */
+async function estimateReceived(businessId, batches, session) {
+  const out = new Map(batches.map((b) => [String(b._id), round3((b.quantity || 0) + (b.writeOff?.quantity || 0))]));
+  if (!batches.length) return out;
+  const Sale = require('../models/Sale');
+  const sales = await Sale.find({ businessId, saleStatus: 'COMPLETED', 'items.batchAllocations.batchId': { $in: batches.map((b) => b._id) } })
+    .select('items.batchAllocations').session(session || null).lean();
+  for (const s of sales) for (const i of s.items || []) for (const a of i.batchAllocations || []) {
+    const key = String(a.batchId);
+    if (out.has(key)) out.set(key, round3(out.get(key) + (a.quantity || 0) - (a.restoredQuantity || 0)));
+  }
+  return out;
+}
+
 /**
  * Inventory product view: every batch of one product with stock left (quantity > 0) - number, received qty, remaining qty,
  * expiry, status - plus totals that reconcile against the aggregate. Mismatch is flagged, never hidden.
@@ -346,11 +367,12 @@ async function listProductBatches(businessId, { branchId, productId, variantId =
   const rows = await Batch.find(filter).sort({ receivedAt: 1, createdAt: 1 }).lean();
   const inv = await inventoryModel(location).find({ businessId, branchId, productId, variantId: variantId || null }).select('quantity').lean();
   const onHand = round3(inv.reduce((s, r) => s + (r.quantity || 0), 0));
+  const estimated = await estimateReceived(businessId, rows.filter((b) => b.receivedQuantity == null));
   const today = startOfToday().getTime();
   const batches = rows.map((b) => {
     const expired = isExpired(b);
     return {
-      _id: b._id, batchNumber: b.batchNumber, quantity: b.quantity, receivedQuantity: b.receivedQuantity ?? null,
+      _id: b._id, batchNumber: b.batchNumber, quantity: b.quantity, receivedQuantity: b.receivedQuantity ?? estimated.get(String(b._id)) ?? null,
       receivedAt: b.receivedAt || b.createdAt || null, // older batches have no receivedAt: fall back to when the batch record was created
       expiryDate: b.expiryDate || null, daysLeft: b.expiryDate ? Math.round((new Date(b.expiryDate).getTime() - today) / 86400000) : null,
       status: b.status, expired, sellable: b.status === 'active' && !expired, needsReconciliation: !!b.needsReconciliation, reconciliationNote: b.reconciliationNote,

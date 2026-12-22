@@ -13,6 +13,7 @@ const batchSchema = new Schema(
 
     batchNumber: { type: String, required: true, trim: true },
     quantity: { type: Number, required: true, min: 0 }, // remaining quantity in this batch
+    receivedQuantity: { type: Number }, // total ever received into this batch (never reduced by sales)
     costPrice: { type: Number, default: 0 }, // integer cents, cost at time of receiving this batch
 
     manufacturingDate: { type: Date },
