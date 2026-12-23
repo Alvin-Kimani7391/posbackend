@@ -1,4 +1,4 @@
-'use strict';
+﻿'use strict';
 /**
  * ingestOfflineSale - records what PHYSICALLY HAPPENED at an offline till.
  *
@@ -99,7 +99,12 @@ async function ingestOfflineSale(ctx) {
   const policy = getPolicy(business);
 
   // ---- 1. already have it? (same device + same client id) ----
-  const dup = await Sale.findOne({ businessId, branchId, deviceId: device.deviceId, clientTransactionId: s.clientTransactionId });
+  const dup = await Sale.findOne({
+    businessId,
+    branchId,
+    deviceId: { $type: 'string', $eq: device.deviceId },
+    clientTransactionId: { $type: 'string', $eq: s.clientTransactionId },
+  });
   if (dup) {
     return { status: 'duplicate', saleId: dup._id, receiptNumber: dup.receiptNumber, invoiceNumber: dup.invoiceNumber, reviewStatus: dup.reviewStatus };
   }
@@ -539,7 +544,12 @@ async function ingestOfflineSale(ctx) {
     if (err && err.code === 11000) {
       const kp = err.keyPattern || {};
       if (kp.clientTransactionId || kp.verifyToken) {
-        const existing = await Sale.findOne({ businessId, branchId, deviceId: device.deviceId, clientTransactionId: s.clientTransactionId });
+        const existing = await Sale.findOne({
+          businessId,
+          branchId,
+          deviceId: { $type: 'string', $eq: device.deviceId },
+          clientTransactionId: { $type: 'string', $eq: s.clientTransactionId },
+        });
         if (existing) return { status: 'duplicate', saleId: existing._id, receiptNumber: existing.receiptNumber, invoiceNumber: existing.invoiceNumber, reviewStatus: existing.reviewStatus };
       }
       if (kp.localSeq) throw new IngestRejection('LOCALSEQ_REUSED', `Local receipt sequence ${s.localSeq} was already used by this device for a different sale`, { releasable: false });
