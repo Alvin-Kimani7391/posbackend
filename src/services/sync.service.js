@@ -208,6 +208,7 @@ const mapProduct = (p) => ({
   wholesalePriceCents: p.wholesaleEnabled ? p.wholesalePrice || null : null,
   // Wholesale-mode price per BASE unit (used when the till sells from a warehouse) and the other units (bundle, carton...).
   wholesaleBasePriceCents: p.wholesalePrice || null,
+  moqTotalCents: p.moqTotal || null, afterMoqPriceCents: p.afterMoqPrice || null,
   units: (p.units || []).filter((u) => u.status !== 'inactive').map((u) => ({
     id: String(u._id), name: u.name, code: u.code || null, factor: u.factor, barcode: u.barcode || null,
     retailPriceCents: u.retailPrice || null, wholesalePriceCents: u.wholesalePrice || null, isWholesaleDefault: !!u.isWholesaleDefault,

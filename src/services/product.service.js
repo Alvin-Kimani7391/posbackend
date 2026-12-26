@@ -207,6 +207,10 @@ async function createProduct(businessId, userId, data) {
   const productData = { ...rawProductData };
   if (productData.wholesalePrice == null) delete productData.wholesalePrice;
   if (productData.moq == null) delete productData.moq;
+  if (productData.moqTotal == null) delete productData.moqTotal;
+  if (productData.afterMoqPrice == null) delete productData.afterMoqPrice;
+  // MOQ bundle price: the per-unit wholesale price is derived from it (kept for older screens, tills and reports)
+  if (productData.moqTotal > 0 && productData.moq > 0) productData.wholesalePrice = Math.round(productData.moqTotal / productData.moq);
   const variants = rawVariants && rawVariants.map((v) => {
     const { wholesalePrice, ...rest } = v;
     return wholesalePrice == null ? rest : { ...rest, wholesalePrice };
@@ -215,7 +219,7 @@ async function createProduct(businessId, userId, data) {
   if (productData.pricingMode === 'WHOLESALE_FIRST') {
     // Wholesale is the default price; the MOQ-discount mechanism (wholesaleEnabled) is not used in this mode.
     productData.wholesaleEnabled = false;
-    delete productData.moq;
+    delete productData.moq; delete productData.moqTotal; delete productData.afterMoqPrice;
     productData.retailEnabled = productData.retailEnabled !== false;
     if (productData.sellingPrice === undefined) {
       // Wholesale-only product: no retail price exists, keep a harmless placeholder (wholesale value per base unit).
@@ -310,6 +314,8 @@ async function updateProduct(businessId, userId, id, updates) {
   // this field", which would silently wipe saved values (e.g. the discount).
   const cleaned = Object.fromEntries(Object.entries(updates).filter(([, v]) => v !== undefined));
   Object.assign(product, cleaned);
+  if (product.moqTotal > 0 && product.moq > 0 && ('moqTotal' in cleaned || 'moq' in cleaned)) product.wholesalePrice = Math.round(product.moqTotal / product.moq);
+  if (!(product.moqTotal > 0) && product.afterMoqPrice) product.afterMoqPrice = null; // an after-MOQ price only makes sense with an MOQ price
   product.updatedBy = userId;
 
   // Wholesale-first products: the MOQ-discount mechanism is off, and the merged set-up is re-checked when a
@@ -335,12 +341,12 @@ async function updateProduct(businessId, userId, id, updates) {
   // Wholesale: turning it ON needs the business feature; the set-up is re-checked on MERGED values, but only when this
   // request touches a wholesale-related field (so a rename is never blocked by an older price change).
   if (!wholesaleFirst && product.wholesaleEnabled && !wasWholesale) await assertWholesaleFeatureOn(businessId);
-  if (!wholesaleFirst && product.wholesaleEnabled && ['wholesaleEnabled', 'moq', 'wholesalePrice', 'sellingPrice'].some((k) => k in cleaned)) {
+  if (!wholesaleFirst && product.wholesaleEnabled && ['wholesaleEnabled', 'moq', 'wholesalePrice', 'moqTotal', 'afterMoqPrice', 'sellingPrice'].some((k) => k in cleaned)) {
     const activeVariants = product.hasVariants
       ? await ProductVariant.find({ businessId, productId: product._id, status: 'active' }).lean()
       : [];
     assertWholesaleConfig(wholesaleConfigIssues({
-      wholesaleEnabled: true, moq: product.moq, wholesalePrice: product.wholesalePrice,
+      wholesaleEnabled: true, moq: product.moq, wholesalePrice: product.wholesalePrice, moqTotal: product.moqTotal, afterMoqPrice: product.afterMoqPrice,
       sellingPrice: product.sellingPrice, hasVariants: product.hasVariants, variants: activeVariants,
     }));
   }

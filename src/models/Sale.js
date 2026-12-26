@@ -177,4 +177,10 @@ moneyFields(
   { items: ['unitPrice', 'costPriceSnapshot', 'wholesaleValueSnapshot', 'discount', 'taxAmount', 'total'] }
 );
 
+// Every Sale report nets out refunds (sales, profit, tax, units) on the day of the original sale.
+saleSchema.pre('aggregate', function netRefunds() {
+  const p = this.pipeline();
+  p.splice(p[0] && p[0].$match ? 1 : 0, 0, ...require('../utils/netOfRefunds')());
+});
+
 module.exports = model('Sale', saleSchema);

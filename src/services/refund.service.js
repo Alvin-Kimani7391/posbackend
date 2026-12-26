@@ -222,8 +222,16 @@ async function completeRefund(businessId, userId, refundId) {
       }
       await sale.save({ session });
 
+      // The money leaves a drawer/till that is open NOW: link the refund to that shift so its expected cash / M-Pesa drops.
+      const CashShift = require('../models/CashShift');
+      const openShift = (filter) => CashShift.findOne({ businessId, branchId: refund.branchId, status: 'OPEN', ...filter }).sort({ openedAt: -1 }).session(session);
+      const shift = (await openShift({ cashierId: refund.requestedBy }))
+        || (await openShift({ cashierId: userId }))
+        || (await openShift({ cashierId: sale.cashierId }))
+        || (await openShift({}));
+
       const [payment] = await Payment.create(
-        [{ businessId, branchId: refund.branchId, saleId: sale._id, refundId: refund._id, customerId: refund.customerId, method: refund.paymentMethod, provider: 'manual', amount: refund.amount, status: 'REFUNDED', initiatedBy: userId, completedAt: new Date() }],
+        [{ businessId, branchId: refund.branchId, saleId: sale._id, refundId: refund._id, customerId: refund.customerId, method: refund.paymentMethod, provider: 'manual', amount: refund.amount, status: 'REFUNDED', shiftId: shift?._id, initiatedBy: userId, completedAt: new Date() }],
         { session }
       );
 

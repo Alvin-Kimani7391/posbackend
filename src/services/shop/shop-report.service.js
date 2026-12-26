@@ -32,7 +32,7 @@ async function endOfDay(businessId, user, { date, branchId, cashierId }) {
   const sm = { businessId: oid(businessId), soldAt: { $gte: from, $lt: to } };
   if (branchId) sm.branchId = oid(branchId); if (cashierId) sm.cashierId = oid(cashierId);
   const completed = { ...sm, saleStatus: 'COMPLETED' };
-  const pm = { businessId: oid(businessId), status: 'SUCCESS', completedAt: { $gte: from, $lt: to } };
+  const pm = { businessId: oid(businessId), $or: [{ status: 'SUCCESS' }, { status: 'REFUNDED', refundId: { $ne: null } }], completedAt: { $gte: from, $lt: to } };
   if (branchId) pm.branchId = oid(branchId);
   const em = { businessId: oid(businessId), expenseDate: { $gte: from, $lt: to }, status: { $ne: 'REJECTED' } };
   if (branchId) em.branchId = oid(branchId);

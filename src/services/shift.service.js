@@ -11,6 +11,10 @@ const { getBusinessContext } = require('../utils/businessContext');
 const notificationService = require('./notification.service');
 const shortageService = require('./shortage.service');
 
+// Money in (sales) and money handed back (refunds) on a shift.
+const MONEY_MOVED = { $or: [{ status: 'SUCCESS' }, { status: 'REFUNDED', refundId: { $ne: null } }] };
+const signed = (p) => (p.status === 'REFUNDED' ? -p.amount : p.amount);
+
 async function getCurrentShift(businessId, branchId, cashierId) {
   return CashShift.findOne({ businessId, branchId, cashierId, status: 'OPEN' }).populate('registerId', 'name code');
 }
@@ -59,14 +63,14 @@ async function getCountingSheet(businessId) {
 /** Shift + every successful cash payment taken during it (decimal major units of the business currency, ready for the API). */
 async function getShiftDetail(businessId, id) {
   const shift = await getShift(businessId, id);
-  const payments = await Payment.find({ businessId, shiftId: shift._id, method: 'CASH', status: 'SUCCESS' })
+  const payments = await Payment.find({ businessId, shiftId: shift._id, method: 'CASH', ...MONEY_MOVED })
     .populate('saleId', 'receiptNumber')
     .sort({ createdAt: 1 });
 
   const cashSales = payments.map((p) => ({
     saleId: p.saleId?._id,
     receiptNumber: p.saleId?.receiptNumber,
-    amount: fromCents(p.amount),
+    amount: fromCents(signed(p)),
     amountTendered: p.amountTendered != null ? fromCents(p.amountTendered) : null,
     changeGiven: p.changeGiven != null ? fromCents(p.changeGiven) : null,
     createdAt: p.createdAt,
@@ -116,9 +120,9 @@ async function closeShift(businessId, userId, id, { denominations, actualCash, n
     throw ApiError.badRequest('Counted total does not match the denomination breakdown', 'DENOMINATION_MISMATCH');
   }
 
-  const cashPayments = await Payment.find({ businessId, shiftId: shift._id, method: 'CASH', status: { $in: ['SUCCESS'] } })
+  const cashPayments = await Payment.find({ businessId, shiftId: shift._id, method: 'CASH', ...MONEY_MOVED })
     .populate('saleId', 'receiptNumber');
-  const cashTotal = cashPayments.reduce((sum, p) => sum + p.amount, 0);
+  const cashTotal = cashPayments.reduce((sum, p) => sum + signed(p), 0);
 
   // Cash put in / paid out / dropped to the safe from the cashier dashboard (CashDrawerEvent) changes what should be in the drawer.
   const drawerMovements = await CashDrawerEvent.netForShift(shift._id);
@@ -162,7 +166,7 @@ async function closeShift(businessId, userId, id, { denominations, actualCash, n
   const saleBreakdown = cashPayments.map((p) => ({
     saleId: p.saleId?._id,
     receiptNumber: p.saleId?.receiptNumber,
-    amount: p.amount,
+    amount: signed(p),
     amountTendered: p.amountTendered,
     changeGiven: p.changeGiven,
     createdAt: p.createdAt,

@@ -284,7 +284,7 @@ async function receivePurchase(businessId, userId, id, batchLines = [], serialLi
         throw ApiError.forbidden('Warehouse stock is not enabled for your business (multiWarehouse)', 'FEATURE_DISABLED');
       }
 
-      for (const item of purchase.items) {
+      for (const [lineIndex, item] of purchase.items.entries()) {
         const outstanding = item.quantity - item.receivedQuantity;
         if (outstanding <= 0) continue;
 
@@ -339,6 +339,7 @@ async function receivePurchase(businessId, userId, id, batchLines = [], serialLi
               businessId, branchId: purchase.branchId, product, variantId: item.variantId || null, quantity: baseOutstanding,
               batchNumber: purchase.purchaseNumber, costPrice: baseUnitCost, supplierId: purchase.supplierId, purchaseId: purchase._id,
               session, legacy: true, location: lineLoc,
+              receiptSource: 'PURCHASE', purchaseNumber: purchase.purchaseNumber, receiptKey: `${purchase._id}:${lineIndex}:0`,
             });
           } else {
             const qtys = lines.map((l) => (l.quantity != null ? l.quantity : (lines.length === 1 ? outstanding : null)));
@@ -352,6 +353,7 @@ async function receivePurchase(businessId, userId, id, batchLines = [], serialLi
                 businessId, branchId: purchase.branchId, product, variantId: item.variantId || null, quantity: round3(qtys[i] * factor),
                 batchNumber: lines[i].batchNumber, expiryDate: lines[i].expiryDate, manufacturingDate: lines[i].manufacturingDate,
                 costPrice: baseUnitCost, supplierId: purchase.supplierId, purchaseId: purchase._id, session, location: lineLoc,
+                receiptSource: 'PURCHASE', purchaseNumber: purchase.purchaseNumber, receiptKey: `${purchase._id}:${lineIndex}:${i}`,
               });
             }
           }

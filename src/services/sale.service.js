@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+﻿const mongoose = require('mongoose');
 const Sale = require('../models/Sale');
 const Product = require('../models/Product');
 const ProductVariant = require('../models/ProductVariant');
@@ -70,7 +70,12 @@ async function createSale(businessId, branchId, cashierUser, payload, opts = {})
   // The checks that follow run in the same order as before, so the same errors come back in the same situations.
   const [existingSale, business, openShift, customerDoc, branchDoc, etimsActive] = await Promise.all([
     payload.clientTransactionId && payload.deviceId
-      ? Sale.findOne({ businessId, branchId, deviceId: payload.deviceId, clientTransactionId: payload.clientTransactionId })
+      ? Sale.findOne({
+          businessId,
+          branchId,
+          deviceId: { $type: 'string', $eq: payload.deviceId },
+          clientTransactionId: { $type: 'string', $eq: payload.clientTransactionId },
+        })
       : null,
     Business.findById(businessId),
     CashShift.findOne({ businessId, branchId, cashierId: cashierUser._id, status: 'OPEN' }),
@@ -541,7 +546,9 @@ async function createSale(businessId, branchId, cashierUser, payload, opts = {})
     // Two syncs of the same sale can both pass the first findOne; the loser hits the unique index.
     if (err.code === 11000 && err.keyPattern?.clientTransactionId && payload.deviceId) {
       const existing = await Sale.findOne({
-        businessId, branchId, deviceId: payload.deviceId, clientTransactionId: payload.clientTransactionId,
+        businessId, branchId,
+        deviceId: { $type: 'string', $eq: payload.deviceId },
+        clientTransactionId: { $type: 'string', $eq: payload.clientTransactionId },
       });
       if (existing) return buildExistingSaleResult(existing);
     }

@@ -237,7 +237,7 @@ async function unverifiedCount(businessId, bf) {
 /** Everything the till screen needs about ONE open shift: sales by method, movements, and the cash that should be in the drawer. */
 async function shiftFigures(shift) {
   const [sales, moves, cashier] = await Promise.all([
-    Payment.aggregate([{ $match: { businessId: shift.businessId, shiftId: shift._id, status: 'SUCCESS' } }, { $group: { _id: '$method', amount: { $sum: '$amount' }, count: { $sum: 1 }, change: { $sum: { $ifNull: ['$changeGiven', 0] } } } }]),
+    Payment.aggregate([{ $match: { businessId: shift.businessId, shiftId: shift._id, $or: [{ status: 'SUCCESS' }, { status: 'REFUNDED', refundId: { $ne: null } }] } }, { $group: { _id: '$method', amount: { $sum: { $cond: [{ $eq: ['$status', 'REFUNDED'] }, { $multiply: ['$amount', -1] }, '$amount'] } }, count: { $sum: { $cond: [{ $eq: ['$status', 'REFUNDED'] }, 0, 1] } }, change: { $sum: { $ifNull: ['$changeGiven', 0] } } } }]),
     CashDrawerEvent.aggregate([{ $match: { shiftId: shift._id } }, { $group: { _id: '$type', amount: { $sum: '$amount' }, count: { $sum: 1 } } }]),
     shift.cashierName ? null : User.findById(shift.cashierId).select('name').lean(),
   ]);

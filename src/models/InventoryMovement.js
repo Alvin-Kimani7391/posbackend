@@ -42,6 +42,7 @@ const inventoryMovementSchema = new Schema(
 inventoryMovementSchema.index({ businessId: 1, branchId: 1, productId: 1, variantId: 1, createdAt: -1 });
 inventoryMovementSchema.index({ businessId: 1, referenceType: 1, referenceId: 1 });
 inventoryMovementSchema.index({ businessId: 1, branchId: 1, location: 1, createdAt: -1 });
+inventoryMovementSchema.index({ businessId: 1, createdAt: -1, _id: -1 });
 
 // Append-only: never editable or deletable once written.
 inventoryMovementSchema.pre(['updateOne', 'findOneAndUpdate', 'updateMany'], function blockUpdate(next) {
