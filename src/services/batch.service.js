@@ -1,4 +1,5 @@
 const Batch = require('../models/Batch');
+const BatchReceipt = require('../models/BatchReceipt');
 const Sale = require('../models/Sale');
 const Product = require('../models/Product');
 const Business = require('../models/Business');
@@ -24,6 +25,9 @@ const { applyStockChange, inventoryModel } = require('./inventory.service');
 /** Query value for Batch.location. Documents created before warehouse stock existed have no value = RETAIL. */
 const locQuery = (location = 'RETAIL') => (location === 'WAREHOUSE' ? 'WAREHOUSE' : { $ne: 'WAREHOUSE' });
 const locOf = (batch) => (batch?.location === 'WAREHOUSE' ? 'WAREHOUSE' : 'RETAIL');
+/** Supplier-received total, or null when history cannot be proven. */
+const verifiedReceived = (b) => (b.receivedVerified ? b.receivedQuantity ?? null : null);
+const publicBatch = (b) => ({ ...b, receivedQuantity: verifiedReceived(b) });
 
 const round3 = (n) => Math.round(n * 1000) / 1000;
 
@@ -159,13 +163,18 @@ async function restoreAllocations(businessId, saleItem, session, quantity = null
 }
 
 /**
- * Goods arriving into a batch (purchase receipt or opening stock). Validates the supplier's real batch data.
- * The caller updates BranchInventory (applyStockChange); this only maintains the batch.
+ * Goods arriving into a batch. Validates the batch data. The caller updates BranchInventory (applyStockChange).
+ *  - receiptSource 'PURCHASE' (supplier receipt, needs session, purchaseId and receiptKey): adds to receivedQuantity
+ *    and writes the BatchReceipt ledger row. Everything else is 'INTERNAL' and never counts as received.
+ *  - historyUnknown: the units already existed (backfill), so a new record's supplier history cannot be known.
  */
 async function receiveIntoBatch({
   businessId, branchId, product, variantId = null, quantity, batchNumber, expiryDate, manufacturingDate,
   costPrice, supplierId, purchaseId, session, legacy = false, allowExpired = false, location = 'RETAIL',
+  receiptSource = 'INTERNAL', receiptKey, purchaseNumber, historyUnknown = false,
 }) {
+  const isSupplierReceipt = receiptSource === 'PURCHASE';
+  if (isSupplierReceipt && (!session || !purchaseId || !receiptKey)) throw new Error('A supplier receipt requires a session, purchaseId and receiptKey');
   if (!batchNumber || !String(batchNumber).trim()) throw ApiError.badRequest(`${product.name}: batch number is required`, 'BATCH_NUMBER_REQUIRED');
   batchNumber = String(batchNumber).trim();
   const expiry = expiryDate ? new Date(expiryDate) : null;
@@ -176,18 +185,12 @@ async function receiveIntoBatch({
   if (expiry && expiry < startOfToday() && !allowExpired) throw ApiError.badRequest(`${product.name}: batch ${batchNumber} is already expired and cannot be received into stock`, 'EXPIRED_ON_RECEIPT');
   if (mfg && expiry && mfg > expiry) throw ApiError.badRequest(`${product.name}: manufacturing date is after expiry`, 'INVALID_BATCH_DATES');
 
-  // Older batches have no receivedQuantity yet: fill it in before adding to it.
-  const old = await Batch.findOne({ businessId, branchId, productId: product._id, batchNumber, location: locQuery(location) }).session(session || null).lean();
-  if (old && old.receivedQuantity == null) {
-    const est = await estimateReceived(businessId, [old], session);
-    await Batch.updateOne({ _id: old._id }, { $set: { receivedQuantity: est.get(String(old._id)) } }, { session });
-  }
-
   const batch = await Batch.findOneAndUpdate(
     { businessId, branchId, productId: product._id, batchNumber, location: locQuery(location) },
     {
-      $inc: { quantity, receivedQuantity: quantity },
+      $inc: { quantity },
       $setOnInsert: {
+        ...(isSupplierReceipt ? { receivedQuantity: 0, receivedVerified: true } : { receivedVerified: false }),
         location: location === 'WAREHOUSE' ? 'WAREHOUSE' : 'RETAIL',
         variantId: variantId || null, costPrice: costPrice ?? product.costPrice ?? 0,
         manufacturingDate: mfg || undefined, expiryDate: expiry || undefined,
@@ -207,6 +210,18 @@ async function receiveIntoBatch({
   if (batch.status !== 'active') {
     if (batch.status === 'depleted') { batch.status = 'active'; await batch.save({ session }); }
     else throw ApiError.conflict(`${product.name}: batch ${batchNumber} is ${batch.status} and cannot be received into`, 'BATCH_NOT_RECEIVABLE');
+  }
+
+  if (isSupplierReceipt) {
+    // Unknown history stays unknown: only a verified total is added to. The ledger records every receipt.
+    if (batch.receivedVerified) {
+      await Batch.updateOne({ _id: batch._id, businessId, receivedVerified: true }, { $inc: { receivedQuantity: quantity } }, { session });
+      batch.receivedQuantity = round3((batch.receivedQuantity || 0) + quantity);
+    }
+    await BatchReceipt.create([{
+      businessId, branchId, purchaseId, purchaseNumber, productId: product._id, variantId: variantId || null,
+      batchId: batch._id, batchNumber, location: locOf(batch), quantity, receiptKey,
+    }], { session });
   }
   return batch;
 }
@@ -344,20 +359,6 @@ async function disposeBatch(businessId, userId, id, { reason, type = 'EXPIRED' }
   }
 }
 
-/** For batches saved before receivedQuantity existed: remaining + net units sold from it + written off. */
-async function estimateReceived(businessId, batches, session) {
-  const out = new Map(batches.map((b) => [String(b._id), round3((b.quantity || 0) + (b.writeOff?.quantity || 0))]));
-  if (!batches.length) return out;
-  const Sale = require('../models/Sale');
-  const sales = await Sale.find({ businessId, saleStatus: 'COMPLETED', 'items.batchAllocations.batchId': { $in: batches.map((b) => b._id) } })
-    .select('items.batchAllocations').session(session || null).lean();
-  for (const s of sales) for (const i of s.items || []) for (const a of i.batchAllocations || []) {
-    const key = String(a.batchId);
-    if (out.has(key)) out.set(key, round3(out.get(key) + (a.quantity || 0) - (a.restoredQuantity || 0)));
-  }
-  return out;
-}
-
 /**
  * Inventory product view: every batch of one product with stock left (quantity > 0) - number, received qty, remaining qty,
  * expiry, status - plus totals that reconcile against the aggregate. Mismatch is flagged, never hidden.
@@ -367,12 +368,12 @@ async function listProductBatches(businessId, { branchId, productId, variantId =
   const rows = await Batch.find(filter).sort({ receivedAt: 1, createdAt: 1 }).lean();
   const inv = await inventoryModel(location).find({ businessId, branchId, productId, variantId: variantId || null }).select('quantity').lean();
   const onHand = round3(inv.reduce((s, r) => s + (r.quantity || 0), 0));
-  const estimated = await estimateReceived(businessId, rows.filter((b) => b.receivedQuantity == null));
   const today = startOfToday().getTime();
   const batches = rows.map((b) => {
     const expired = isExpired(b);
     return {
-      _id: b._id, batchNumber: b.batchNumber, quantity: b.quantity, receivedQuantity: b.receivedQuantity ?? estimated.get(String(b._id)) ?? null,
+      _id: b._id, batchNumber: b.batchNumber, quantity: b.quantity, receivedQuantity: verifiedReceived(b),
+      receivedQuantityLabel: verifiedReceived(b) == null ? 'Historical receipt quantity unavailable' : null,
       receivedAt: b.receivedAt || b.createdAt || null, // older batches have no receivedAt: fall back to when the batch record was created
       expiryDate: b.expiryDate || null, daysLeft: b.expiryDate ? Math.round((new Date(b.expiryDate).getTime() - today) / 86400000) : null,
       status: b.status, expired, sellable: b.status === 'active' && !expired, needsReconciliation: !!b.needsReconciliation, reconciliationNote: b.reconciliationNote,
@@ -441,7 +442,7 @@ async function quarantineReturn({ businessId, branchId, userId, saleItem, quanti
       {
         $inc: { quantity: qty },
         $setOnInsert: {
-          location: 'RETAIL',
+          location: 'RETAIL', receivedVerified: false, // customer returns are not supplier receipts
           variantId: saleItem.variantId || null, costPrice: orig?.costPrice || 0,
           expiryDate: orig?.expiryDate, manufacturingDate: orig?.manufacturingDate,
           parentBatchId: orig?._id, receivedAt: new Date(),
@@ -491,7 +492,7 @@ async function listBatches(businessId, { branchId, productId, status, search, lo
     Batch.find(filter).populate('productId', 'name sku').sort({ expiryDate: 1 }).skip((page - 1) * limit).limit(limit).lean(),
     Batch.countDocuments(filter),
   ]);
-  return { items, total, page, limit, pages: Math.ceil(total / limit) };
+  return { items: items.map(publicBatch), total, page, limit, pages: Math.ceil(total / limit) };
 }
 
 /** Batches with stock that expire within `days` (default 30), plus already-expired batches still holding stock. */
@@ -506,7 +507,7 @@ async function listExpiring(businessId, { branchId, days = 30, location }) {
     Batch.find({ ...base, expiryDate: { $gte: startOfToday(now), $lte: limitDate } }).populate('productId', 'name sku').sort({ expiryDate: 1 }).limit(500).lean(),
   ]);
   const value = (arr) => arr.reduce((s, b) => s + b.quantity * (b.costPrice || 0), 0);
-  return { days, expired, expiring, expiredCostValue: value(expired), expiringCostValue: value(expiring) };
+  return { days, expired: expired.map(publicBatch), expiring: expiring.map(publicBatch), expiredCostValue: value(expired), expiringCostValue: value(expiring) };
 }
 
 /**
@@ -579,7 +580,7 @@ async function backfillBatch(businessId, userId, { branchId, productId, variantI
 
     const batch = await receiveIntoBatch({
       businessId, branchId, product, variantId, quantity: qty, batchNumber, expiryDate, manufacturingDate,
-      session, allowExpired: true, location,
+      session, allowExpired: true, location, historyUnknown: true,
     });
     await AuditLog.create([{ businessId, branchId, userId, action: 'batch.backfill', entityType: 'Batch', entityId: batch._id, newValue: { batchNumber, expiryDate, quantity: qty } }], { session });
     return batch;

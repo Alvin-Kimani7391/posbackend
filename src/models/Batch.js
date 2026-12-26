@@ -13,7 +13,11 @@ const batchSchema = new Schema(
 
     batchNumber: { type: String, required: true, trim: true },
     quantity: { type: Number, required: true, min: 0 }, // remaining quantity in this batch
-    receivedQuantity: { type: Number }, // total ever received into this batch (never reduced by sales)
+    // Cumulative quantity received from SUPPLIERS (purchase receiving) into this batch record. Never reduced.
+    // Trustworthy only when receivedVerified is true; otherwise it is unknown and is shown as null.
+    receivedQuantity: { type: Number },
+    // Set only when this record is created by code that has tracked every supplier receipt since creation.
+    receivedVerified: { type: Boolean },
     costPrice: { type: Number, default: 0 }, // integer cents, cost at time of receiving this batch
 
     manufacturingDate: { type: Date },
@@ -50,5 +54,16 @@ batchSchema.index({ businessId: 1, expiryDate: 1 });
 batchSchema.index({ businessId: 1, branchId: 1, productId: 1, status: 1, expiryDate: 1 });
 
 moneyFields(batchSchema, ['costPrice']);
+
+// Never expose an unverified figure (older code stored estimates and counted warehouse transfers).
+const toJson = batchSchema.get('toJSON') || {};
+batchSchema.set('toJSON', {
+  ...toJson,
+  transform(doc, ret, options) {
+    const out = typeof toJson.transform === 'function' ? toJson.transform(doc, ret, options) || ret : ret;
+    if (!doc.receivedVerified) out.receivedQuantity = null;
+    return out;
+  },
+});
 
 module.exports = model('Batch', batchSchema);
