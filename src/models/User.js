@@ -24,6 +24,8 @@ const userSchema = new Schema(
     // Left unset on old accounts; the resolver infers it (see utils/permissionResolver.js), so no migration is needed.
     permissionMode: { type: String, enum: ['default', 'custom'] },
     permissionGroupIds: [{ type: Schema.Types.ObjectId }], // ids of Business.permissionPolicy.groups
+    // Personal discount limit (%), set in Access control. Unset/null = the default for their role.
+    maxDiscountPercent: { type: Number, min: 0, max: 100 },
 
     employeeCode: { type: String, trim: true },
     language: { type: String, enum: ['en', 'sw'] }, // personal override of the business language

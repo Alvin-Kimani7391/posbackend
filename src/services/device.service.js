@@ -10,7 +10,7 @@ const { ROLES } = require('../constants/roles');
 const { nextSequence, pad } = require('../models/Counter');
 const { POLICY_KEYS, getPolicy, effectiveOfflineHours } = require('../utils/offlinePolicy');
 const { signOfflineGrant } = require('../utils/offlineGrant');
-const { maxDiscountPercentForRole } = require('./sale-pricing.util');
+const { maxDiscountPercentForUser } = require('./sale-pricing.util');
 const { userHasPermission } = require('../middleware/auth');
 
 /* ---------- helpers ---------- */
@@ -184,7 +184,7 @@ async function issueGrant(businessId, user, deviceId, secret) {
   const offlineUntil = now + hours * 3600 * 1000;
 
   // Offline discount = the stricter of the role limit and the business offline limit (owners included).
-  const maxDiscountPercent = Math.min(maxDiscountPercentForRole(user.role, business), policy.maxDiscountPercent);
+  const maxDiscountPercent = Math.min(maxDiscountPercentForUser(user, business), policy.maxDiscountPercent);
 
   const caps = {
     maxDiscountPercent,
@@ -317,11 +317,11 @@ async function issueRoster(businessId, manager, deviceId, secret) {
   const users = await User.find({
     businessId, status: 'active', 'offlinePin.hash': { $exists: true },
     $or: [{ branchIds: device.branchId }, { role: { $in: [ROLES.OWNER, ROLES.ADMIN] } }],
-  }).select('+offlinePin name role employeeCode branchIds grantedPermissions revokedPermissions permissionMode permissionGroupIds');
+  }).select('+offlinePin name role employeeCode branchIds grantedPermissions revokedPermissions permissionMode permissionGroupIds maxDiscountPercent');
 
   const roster = users.map((u) => {
     const caps = {
-      maxDiscountPercent: Math.min(maxDiscountPercentForRole(u.role, business), policy.maxDiscountPercent), canOverridePrice: false,
+      maxDiscountPercent: Math.min(maxDiscountPercentForUser(u, business), policy.maxDiscountPercent), canOverridePrice: false,
       canOpenShift: !!userHasPermission(u, 'shifts.open'), canCloseShift: !!userHasPermission(u, 'shifts.close'), canReceiveStock: !!userHasPermission(u, 'inventory.receive'), canAdjustStock: !!userHasPermission(u, 'inventory.adjust'),
       allowCredit: policy.allowCredit, allowManualMpesa: policy.allowManualMpesa, allowCard: policy.allowCard, allowRefunds: policy.allowRefunds,
       ...pharmacyCaps(business),

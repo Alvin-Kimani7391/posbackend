@@ -49,6 +49,13 @@ function maxDiscountPercentForRole(role, business) {
   return 0; // other roles (storekeeper, accountant) don't sell, so no discount authority
 }
 
+/** Max discount % THIS person may apply: their own limit from Access control, else the role default. */
+function maxDiscountPercentForUser(user, business) {
+  if (user.role === ROLES.OWNER || user.role === ROLES.ADMIN) return 100;
+  if (typeof user.maxDiscountPercent === 'number') return user.maxDiscountPercent;
+  return maxDiscountPercentForRole(user.role, business);
+}
+
 /** Whether this user may override a product's price on a sale line. */
 function canOverridePrice(user, business) {
   // The owner's Access control decides (permission 'sales.price_override'); default for OWNER/ADMIN/MANAGER is allowed.
@@ -58,4 +65,4 @@ function canOverridePrice(user, business) {
   return user.role === ROLES.CASHIER && !denied && !!business?.settings?.cashierPriceOverride;
 }
 
-module.exports = { computeLineItem, computeSaleTotals, maxDiscountPercentForRole, canOverridePrice };
+module.exports = { computeLineItem, computeSaleTotals, maxDiscountPercentForRole, maxDiscountPercentForUser, canOverridePrice };

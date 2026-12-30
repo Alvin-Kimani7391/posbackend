@@ -19,6 +19,7 @@ const { ROLES } = require('../constants/roles');
 const { PERMISSIONS } = require('../constants/permissions');
 const { getCatalog } = require('../constants/permissionCatalog');
 const R = require('../utils/permissionResolver');
+const { maxDiscountPercentForRole, maxDiscountPercentForUser } = require('./sale-pricing.util');
 
 const VALID = new Set(PERMISSIONS);
 const TENANT_ROLES = Object.values(ROLES).filter((r) => r !== ROLES.SUPER_ADMIN && r !== ROLES.OWNER);
@@ -88,8 +89,14 @@ async function getPolicyView(businessId) {
     { $group: { _id: '$permissionGroupIds', n: { $sum: 1 } } },
   ]);
   const byGroup = Object.fromEntries(members.map((m) => [String(m._id), m.n]));
+  const business = await Business.findById(businessId).select('settings').lean();
   return {
     version: p.version,
+    discountDefaults: {
+      cashier: maxDiscountPercentForRole(ROLES.CASHIER, business),
+      manager: maxDiscountPercentForRole(ROLES.MANAGER, business),
+      offline: business?.settings?.offline?.maxDiscountPercent ?? 5,
+    },
     roleOverrides: p.roleOverrides,
     groups: p.groups.map((g) => ({ ...g, memberCount: byGroup[String(g._id)] || 0 })),
     roleCounts: byRole,
@@ -101,12 +108,13 @@ const summarize = (u, policy) => ({
   mode: R.modeOf(u), groupIds: (u.permissionGroupIds || []).map(String),
   grantCount: (u.grantedPermissions || []).length, revokeCount: (u.revokedPermissions || []).length,
   effectiveCount: R.computeEffective(u, policy).size,
+  maxDiscountPercent: u.maxDiscountPercent ?? null,
 });
 
 async function listEmployees(businessId) {
   const [policy, users] = await Promise.all([
     getPolicy(businessId),
-    User.find({ businessId, status: { $ne: 'inactive' } }).select('name role status employeeCode grantedPermissions revokedPermissions permissionMode permissionGroupIds').sort({ name: 1 }).limit(500),
+    User.find({ businessId, status: { $ne: 'inactive' } }).select('name role status employeeCode grantedPermissions revokedPermissions permissionMode permissionGroupIds maxDiscountPercent').sort({ name: 1 }).limit(500),
   ]);
   return { items: users.map((u) => summarize(u, policy)), total: users.length };
 }
@@ -146,6 +154,31 @@ async function setRoleTemplate(businessId, actor, role, { grant = [], revoke = [
   return next;
 }
 const resetRoleTemplate = (businessId, actor, role, meta) => setRoleTemplate(businessId, actor, role, { grant: [], revoke: [] }, meta);
+
+/* ------------------------------ discount limits ------------------------------ */
+
+/** Nobody may hand out a bigger discount than they can give themselves. */
+async function assertLimitAllowed(businessId, actor, limit) {
+  if (actor.role === ROLES.OWNER || actor.role === ROLES.ADMIN) return;
+  const business = await Business.findById(businessId).select('settings').lean();
+  const own = maxDiscountPercentForUser(actor, business);
+  if (limit > own) throw ApiError.forbidden(`You cannot give a discount limit above your own (${own}%)`, 'CANNOT_GRANT_UNHELD');
+}
+
+/** Business-wide limits used by everyone who has no personal limit. */
+async function setDiscountDefaults(businessId, actor, { cashier, manager }, meta) {
+  const business = await Business.findById(businessId).select('settings').lean();
+  if (!business) throw ApiError.notFound('Business not found');
+  const before = { cashier: maxDiscountPercentForRole(ROLES.CASHIER, business), manager: maxDiscountPercentForRole(ROLES.MANAGER, business) };
+  const changed = { cashier: cashier !== before.cashier, manager: manager !== before.manager };
+  if (actor.role !== ROLES.OWNER && actor.role !== ROLES.ADMIN && changed[String(actor.role).toLowerCase()]) {
+    throw ApiError.forbidden('Only the owner can change the discount limit of your own role', 'OWNER_ONLY');
+  }
+  if (changed.cashier) await assertLimitAllowed(businessId, actor, cashier);
+  if (changed.manager) await assertLimitAllowed(businessId, actor, manager);
+  await Business.updateOne({ _id: businessId }, { $set: { 'settings.maxCashierDiscountPercent': cashier, 'settings.maxManagerDiscountPercent': manager } });
+  await audit(businessId, actor, 'permissions.discount_defaults', businessId, before, { cashier, manager }, meta);
+}
 
 /* ------------------------------ groups ------------------------------ */
 
@@ -212,6 +245,7 @@ async function loadTarget(businessId, actor, id) {
 function applyChange(user, policy, actor, ch) {
   if (ch.reset) {
     user.grantedPermissions = []; user.revokedPermissions = []; user.permissionGroupIds = []; user.permissionMode = 'default';
+    user.maxDiscountPercent = undefined;
     return;
   }
   const touchesCustom = ch.groupIds !== undefined || ch.grant !== undefined || ch.revoke !== undefined;
@@ -235,17 +269,24 @@ function applyChange(user, policy, actor, ch) {
     user.grantedPermissions = grant; user.revokedPermissions = revoke;
   }
 
+  if (ch.maxDiscountPercent !== undefined) user.maxDiscountPercent = ch.maxDiscountPercent === null ? undefined : ch.maxDiscountPercent;
+
   if (ch.mode) user.permissionMode = ch.mode;
   else if (touchesCustom && wasDefault) user.permissionMode = 'custom'; // editing implies you want it to apply
 }
 
-const snap = (u) => ({ mode: R.modeOf(u), groups: (u.permissionGroupIds || []).map(String), grant: [...(u.grantedPermissions || [])], revoke: [...(u.revokedPermissions || [])] });
+const snap = (u) => ({ maxDiscountPercent: u.maxDiscountPercent ?? null, mode: R.modeOf(u), groups: (u.permissionGroupIds || []).map(String), grant: [...(u.grantedPermissions || [])], revoke: [...(u.revokedPermissions || [])] });
 
 async function updateEmployee(businessId, actor, id, ch, meta, preloaded) {
   const policy = preloaded || await getPolicy(businessId);
   const user = await loadTarget(businessId, actor, id);
   const beforeSet = R.computeEffective(user, policy); const beforeSnap = snap(user);
+  const limitBefore = user.maxDiscountPercent ?? null;
   applyChange(user, policy, actor, ch);
+  if ((user.maxDiscountPercent ?? null) !== limitBefore) {
+    const business = await Business.findById(businessId).select('settings').lean();
+    await assertLimitAllowed(businessId, actor, maxDiscountPercentForUser(user, business));
+  }
   await user.save();
   const afterSet = R.computeEffective(user, policy);
   const diff = { added: [...afterSet].filter((p) => !beforeSet.has(p)).sort(), removed: [...beforeSet].filter((p) => !afterSet.has(p)).sort() };
@@ -268,7 +309,7 @@ async function bulkUpdate(businessId, actor, { employeeIds, op, mode, groupId, p
   const updated = []; const skipped = [];
   for (const id of uniq(employeeIds)) {
     try {
-      const user = await User.findOne({ _id: id, businessId }).select('grantedPermissions revokedPermissions permissionGroupIds permissionMode role');
+      const user = await User.findOne({ _id: id, businessId }).select('grantedPermissions revokedPermissions permissionGroupIds permissionMode role maxDiscountPercent');
       if (!user) throw ApiError.notFound('Employee not found');
       const g = new Set(user.grantedPermissions || []); const r = new Set(user.revokedPermissions || []);
       let ch;

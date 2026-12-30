@@ -12,6 +12,8 @@ exports.policy = catchAsync(async (req, res) => ok(res, 'Access policy', await s
 exports.setRole = catchAsync(async (req, res) => { await svc.setRoleTemplate(req.businessId, req.user, req.params.role, req.body, meta(req)); ok(res, 'Role template saved', await svc.getPolicyView(req.businessId)); });
 exports.resetRole = catchAsync(async (req, res) => { await svc.resetRoleTemplate(req.businessId, req.user, req.params.role, meta(req)); ok(res, 'Role reset to system defaults', await svc.getPolicyView(req.businessId)); });
 
+exports.setDiscountDefaults = catchAsync(async (req, res) => { await svc.setDiscountDefaults(req.businessId, req.user, req.body, meta(req)); ok(res, 'Discount limits saved', await svc.getPolicyView(req.businessId)); });
+
 exports.createGroup = catchAsync(async (req, res) => { const group = await svc.createGroup(req.businessId, req.user, req.body, meta(req)); sendSuccess(res, 201, 'Group created', { group }); });
 exports.updateGroup = catchAsync(async (req, res) => ok(res, 'Group updated', { group: await svc.updateGroup(req.businessId, req.user, req.params.groupId, req.body, meta(req)) }));
 exports.deleteGroup = catchAsync(async (req, res) => ok(res, 'Group deleted', await svc.deleteGroup(req.businessId, req.user, req.params.groupId, meta(req))));

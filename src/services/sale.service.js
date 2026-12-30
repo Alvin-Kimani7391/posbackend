@@ -1,4 +1,4 @@
-﻿const mongoose = require('mongoose');
+const mongoose = require('mongoose');
 const Sale = require('../models/Sale');
 const Product = require('../models/Product');
 const ProductVariant = require('../models/ProductVariant');
@@ -29,7 +29,7 @@ const InventoryMovement = require('../models/InventoryMovement');
 const ApiError = require('../utils/ApiError');
 const { nextSequence, pad } = require('../models/Counter');
 const { applyStockChange, getStockLevel } = require('./inventory.service');
-const { computeLineItem, computeSaleTotals, maxDiscountPercentForRole, canOverridePrice } = require('./sale-pricing.util');
+const { computeLineItem, computeSaleTotals, maxDiscountPercentForUser, canOverridePrice } = require('./sale-pricing.util');
 const { PRICE_TYPES, resolveUnitPrice, sumQuantityByProduct } = require('../utils/wholesale');
 const hardwareRules = require('./hardware/hardware-rules.service');
 const promoSvc = require('./shop/promotion.service');
@@ -113,7 +113,7 @@ async function createSale(businessId, branchId, cashierUser, payload, opts = {})
   const stockBranchId = warehouse ? warehouse.branchId : branchId;
 
   const taxInclusive = !!business.taxSettings?.taxInclusive;
-  const maxDiscountPercent = maxDiscountPercentForRole(cashierUser.role, business);
+  const maxDiscountPercent = maxDiscountPercentForUser(cashierUser, business);
 
   // --- Price and validate every line SERVER-SIDE. The frontend sends only
   // productId/variantId/quantity(/discount/overridePrice); unitPrice and

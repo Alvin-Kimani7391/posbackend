@@ -10,7 +10,7 @@ const { reserveStock, releaseReserved } = require('../inventory.service');
 const saleSvc = require('../sale.service');
 const depositSvc = require('./deposit.service');
 const productSvc = require('./product.service');
-const { computeLineItem, maxDiscountPercentForRole } = require('../sale-pricing.util');
+const { computeLineItem, maxDiscountPercentForUser } = require('../sale-pricing.util');
 const { hasPermission } = require('../../utils/permissionCheck');
 const { assertBranchAccess } = require('../../utils/branchAccess');
 const withTx = require('../../utils/withTx');
@@ -30,7 +30,7 @@ function orderStatus(items) { const done = items.every((l) => remaining(l) <= 0)
 function marginPct(line) { const net = line.unitPrice * line.quantity - (line.discount || 0); return net > 0 ? ((net - line.costSnapshot * line.quantity) / net) * 100 : 0; }
 
 async function buildLines(businessId, business, user, customerId, items, settings) {
-  const taxInclusive = !!business.taxSettings?.taxInclusive; const maxPct = maxDiscountPercentForRole(user.role, business);
+  const taxInclusive = !!business.taxSettings?.taxInclusive; const maxPct = maxDiscountPercentForUser(user, business);
   const lines = []; const low = [];
   for (const [i, it] of items.entries()) {
     const r = await productSvc.resolveLinePrice(businessId, business, customerId, it);

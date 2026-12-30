@@ -11,6 +11,7 @@ const employeeAccessSchema = z.object({
   grant: permList.optional(),
   revoke: permList.optional(),
   reset: z.boolean().optional(),
+  maxDiscountPercent: z.number().min(0).max(100).nullable().optional(), // null = back to the role default
 });
 
 const bulkSchema = z.object({
@@ -32,8 +33,13 @@ const groupSchema = z.object({
 });
 const groupUpdateSchema = groupSchema.partial();
 
+const discountDefaultsSchema = z.object({
+  cashier: z.number().min(0).max(100),
+  manager: z.number().min(0).max(100),
+}).strict();
+
 const idParam = z.object({ id: objectId });
 const groupParam = z.object({ groupId: objectId });
 const roleParam = z.object({ role: z.string().trim().min(2).max(40) });
 
-module.exports = { employeeAccessSchema, bulkSchema, templateSchema, groupSchema, groupUpdateSchema, idParam, groupParam, roleParam };
+module.exports = { employeeAccessSchema, bulkSchema, templateSchema, groupSchema, groupUpdateSchema, discountDefaultsSchema, idParam, groupParam, roleParam };
