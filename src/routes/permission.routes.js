@@ -18,6 +18,8 @@ router.get('/policy', c.policy);
 router.put('/roles/:role', validate({ params: v.roleParam, body: v.templateSchema }), c.setRole);
 router.delete('/roles/:role', validate({ params: v.roleParam }), c.resetRole);
 
+router.put('/discount-defaults', validate({ body: v.discountDefaultsSchema }), c.setDiscountDefaults);
+
 router.post('/groups', validate({ body: v.groupSchema }), c.createGroup);
 router.put('/groups/:groupId', validate({ params: v.groupParam, body: v.groupUpdateSchema }), c.updateGroup);
 router.delete('/groups/:groupId', validate({ params: v.groupParam }), c.deleteGroup);

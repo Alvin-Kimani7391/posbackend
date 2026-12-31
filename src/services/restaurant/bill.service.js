@@ -155,6 +155,7 @@ async function adjustBillsForItem(order, item, { session, ctx, mode }) {
 // ------------------------------------------------------------------ discounts / service charge
 const roleLimit = (user, s) => {
   if (user.role === ROLES.OWNER || user.role === ROLES.ADMIN) return 100;
+  if (typeof user.maxDiscountPercent === 'number') return user.maxDiscountPercent; // personal limit (Access control)
   const d = s.discounts || {};
   return { MANAGER: d.managerMaxPercent, SUPERVISOR: d.supervisorMaxPercent, HEAD_WAITER: d.supervisorMaxPercent, CASHIER: d.cashierMaxPercent, WAITER: d.waiterMaxPercent }[user.role] ?? 0;
 };
